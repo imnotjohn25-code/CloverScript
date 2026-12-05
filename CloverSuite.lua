@@ -19,7 +19,7 @@ if Previous then
 	Previous:Destroy()
 end
 local Suite = {
-	Version = "2026-12-06.1",
+	Version = "2026-12-06.2",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -339,6 +339,13 @@ function Suite.Set(Self, Key, Value)
 	Self.Flags[Key] = Value == true
 	if Key == "Farm" and not Value then
 		Self:CancelWork()
+	end
+	if Key == "Farm" then
+		local Auto = Self.Controls and Self.Controls.AutoSelected
+		local Want = Value == true and Self.Mode == "Selected"
+		if Auto and Auto:Get() ~= Want then
+			Auto:Set(Want)
+		end
 	end
 end
 
@@ -1007,6 +1014,94 @@ function Suite.BossTick(Self, Profile, AttackProfile)
 end
 
 -- Selected mode: farms only the mobs/bosses ticked in the Targets tab.
+function Suite.TargetPosition(Self, Id, Root)
+	local Info = Self.EnemyInfo[Id]
+	if not Info then
+		return nil
+	end
+	local Record = Self:FindEnemy(Root, nil, Id)
+	if Record then
+		return Record.Root.Position, "live"
+	end
+	local Ok, Zone = pcall(Self.GetZone, Self, {enemy = Id, city = Info.City})
+	if Ok and Zone then
+		return Zone.Position, "spawn area"
+	end
+	return nil
+end
+
+function Suite.TeleportTarget(Self, Id)
+	local Library = Self.Library
+	local Info = Id and Self.EnemyInfo[Id]
+	if not Info then
+		Library:NotifyWarn("Teleport", "Pick a target first.", 5)
+		return false
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if not Root or not Humanoid or Humanoid.Health <= 0 or Root.Anchored or Player:GetAttribute("Warping") == true then
+		Library:NotifyWarn("Teleport", "Character is not ready (dead, warping or anchored).", 5)
+		return false
+	end
+	Self.Character = Character
+	Self.Root = Root
+	Self.Humanoid = Humanoid
+	if Info.Realm ~= nil and Info.Realm ~= Self.Native.Realm.current() then
+		Library:NotifyWarn("Teleport", tostring(Info.Name) .. " is in another kingdom (" .. tostring(Info.Realm) .. "). Travel there in-game first.", 6)
+		return false
+	end
+	local Position, Source = Self:TargetPosition(Id, Root)
+	if not Position then
+		Library:NotifyWarn("Teleport", "No known location for " .. tostring(Info.Name) .. " (not spawned and no spawn area in the game data).", 6)
+		return false
+	end
+	Self:RequestStream(Position)
+	local Ground = Self:Ground(Position)
+	local Destination = Ground or Position + Vector3.new(0, Humanoid.HipHeight + Root.Size.Y * 0.5 + 2, 0)
+	if Self.Motion then
+		Self.Motion.Position = Destination
+	end
+	Root.CFrame = CFrame.new(Destination)
+	Root.AssemblyLinearVelocity = Vector3.zero
+	Root.AssemblyAngularVelocity = Vector3.zero
+	Library:Notify("Teleport", "Moved to " .. tostring(Info.Name) .. " (" .. Source .. ").", 4, {level = "success"})
+	return true
+end
+
+function Suite.TeleportNearest(Self)
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self.Library:NotifyWarn("Teleport", "Character is not ready.", 5)
+		return
+	end
+	if next(Self.Selected) == nil then
+		Self.Library:NotifyWarn("Teleport", "Tick at least one target first.", 5)
+		return
+	end
+	local CurrentRealm = Self.Native.Realm.current()
+	local BestId, BestDistance
+	for Id in Self.Selected do
+		local Info = Self.EnemyInfo[Id]
+		if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
+			local Position = Self:TargetPosition(Id, Root)
+			if Position then
+				local Distance = (Position - Root.Position).Magnitude
+				if not BestDistance or Distance < BestDistance then
+					BestId = Id
+					BestDistance = Distance
+				end
+			end
+		end
+	end
+	if not BestId then
+		Self.Library:NotifyWarn("Teleport", "None of the selected targets has a known location in this kingdom.", 6)
+		return
+	end
+	Self:TeleportTarget(BestId)
+end
+
 function Suite.BuildTargets(Self)
 	if Self.TargetsBuilt or not Self.NativeReady or not Self.Window then
 		return
@@ -1042,6 +1137,20 @@ function Suite.BuildTargets(Self)
 			end
 		end
 	end
+	for Model, Record in Self.Enemies do
+		if type(Record.Id) == "string" and not Self.EnemyInfo[Record.Id] then
+			local Definition = Native.Enemies.get(Record.Id)
+			if Definition then
+				Self.EnemyInfo[Record.Id] = {
+					Id = Record.Id,
+					Realm = CurrentRealm,
+					Boss = Definition.boss == true,
+					Level = 0,
+					Name = Definition.name or Record.Id
+				}
+			end
+		end
+	end
 	local List = {}
 	for Id, Info in Self.EnemyInfo do
 		table.insert(List, Info)
@@ -1059,7 +1168,36 @@ function Suite.BuildTargets(Self)
 		end
 		return A.Id < B.Id
 	end)
-	local Tab = Self.Window:Tab("Targets")
+	local Controls = Self.Controls
+	local Tab = Self.Window:Tab("Auto Farm")
+	Tab:Section("Auto kill")
+	Controls.AutoSelected = Tab:Toggle("Auto kill selected targets", {flag = "AutoSelected", default = false}, function(Value)
+		if Value then
+			Self.Mode = "Selected"
+			Self.Target = nil
+			if Controls.Mode and Controls.Mode:Get() ~= "Selected" then
+				Controls.Mode:Set("Selected", false)
+			end
+		end
+		Self:Set("Farm", Value)
+	end)
+	Tab:Button("Show status", function()
+		Self.Library:Notify("Status", tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. "\n" .. tostring(Self.NativeStatus), 8)
+	end)
+	Tab:Label("Tick targets below. It kills loaded ones and visits spawn areas of the rest.", {textSize = 11})
+
+	local Labels, LabelToId, Seen = {}, {}, {}
+	for Index, Info in List do
+		local Label = (Info.Boss and "[Boss] " or "") .. tostring(Info.Name) .. (Info.City and (" - " .. tostring(Info.City)) or "")
+		if Seen[Label] then
+			Label = Label .. " (" .. Info.Id .. ")"
+		end
+		Seen[Label] = true
+		Info.Label = Label
+		table.insert(Labels, Label)
+		LabelToId[Label] = Info.Id
+	end
+
 	local LastGroup
 	for Index, Info in List do
 		local Group = Info.Realm ~= nil and tostring(Info.Realm) or "Other"
@@ -1067,12 +1205,26 @@ function Suite.BuildTargets(Self)
 			Tab:Section(Group)
 			LastGroup = Group
 		end
-		local Label = (Info.Boss and "[Boss] " or "") .. tostring(Info.Name) .. (Info.City and (" - " .. tostring(Info.City)) or "")
-		Tab:Toggle(Label, {flag = "Target_" .. Info.Id, default = Self.Selected[Info.Id] == true}, function(Value)
+		Tab:Toggle(Info.Label, {flag = "Target_" .. Info.Id, default = Self.Selected[Info.Id] == true}, function(Value)
 			Self.Selected[Info.Id] = Value == true or nil
 			Self.Target = nil
 		end)
 	end
+
+	Tab:Section("Teleport")
+	if #Labels > 0 then
+		Self.TeleportChoice = LabelToId[Labels[1]]
+		Controls.TeleportTarget = Tab:Dropdown("Teleport to", {flag = "TeleportTarget", list = Labels}, function(Value)
+			Self.TeleportChoice = LabelToId[Value] or Self.TeleportChoice
+		end)
+		pcall(Controls.TeleportTarget.Set, Controls.TeleportTarget, Labels[1], false)
+	end
+	Tab:Button("Teleport to chosen target", function()
+		Self:TeleportTarget(Self.TeleportChoice)
+	end)
+	Tab:Button("Teleport to nearest selected", function()
+		Self:TeleportNearest()
+	end)
 end
 
 function Suite.SelectedTick(Self, Profile, AttackProfile)
