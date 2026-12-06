@@ -19,7 +19,7 @@ if Previous then
 	Previous:Destroy()
 end
 local Suite = {
-	Version = "2026-12-06.2",
+	Version = "2026-12-06.4",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -374,6 +374,12 @@ function Suite.Destroy(Self)
 	table.clear(Self.Enemies)
 	if Self.AimAdapter and Self.Native.Combat and Self.Native.Combat.aim == Self.AimAdapter then
 		Self.Native.Combat.aim = Self.OriginalAim
+	end
+	if Self.StatusLabel then
+		pcall(Self.StatusLabel.Destroy, Self.StatusLabel)
+	end
+	if Self.FarmButton then
+		pcall(Self.FarmButton.Destroy, Self.FarmButton)
 	end
 	if Self.Library then
 		pcall(Self.Library.Destroy, Self.Library)
@@ -1235,19 +1241,25 @@ function Suite.SelectedTick(Self, Profile, AttackProfile)
 	local Valid = Record and Self.Selected[Record.Id] and Self:ValidEnemy(Record)
 	if not Valid or os.clock() >= (Self.NextTarget or 0) then
 		local Best, Cost
+		local Total, Loaded, OtherKingdom = 0, 0, 0
 		for Id in Self.Selected do
+			Total += 1
 			local Info = Self.EnemyInfo[Id]
 			if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
 				local Candidate = Self:FindEnemy(Self.Root, AttackProfile, Id)
 				if Candidate then
+					Loaded += 1
 					local Distance = (Candidate.Root.Position - Self.Root.Position).Magnitude
 					if not Cost or Distance < Cost then
 						Best = Candidate
 						Cost = Distance
 					end
 				end
+			else
+				OtherKingdom += 1
 			end
 		end
+		Self.Debug = string.format("Selected %d | loaded now %d | other kingdom %d | realm %s", Total, Loaded, OtherKingdom, tostring(CurrentRealm))
 		if not Valid or Best and (Best.Root.Position - Self.Root.Position).Magnitude + 8 < (Record.Root.Position - Self.Root.Position).Magnitude then
 			Record = Best
 		end
@@ -1299,6 +1311,23 @@ function Suite.SelectedTick(Self, Profile, AttackProfile)
 		Self.NextScout = os.clock() + 1
 	end
 	return nil
+end
+
+function Suite.UpdateStatus(Self)
+	local Button = Self.FarmButton
+	if Button and Button.Parent then
+		local On = Self.Flags.Farm
+		Button.Text = On and "FARM: ON" or "FARM: OFF"
+		Button.BackgroundColor3 = On and Color3.fromRGB(45, 140, 65) or Color3.fromRGB(150, 45, 45)
+	end
+	local Label = Self.StatusLabel
+	if not Label or not Label.Parent then
+		return
+	end
+	Label.Visible = Self.Flags.Farm or Self.Flags.Aura or not Self.NativeReady
+	if Label.Visible then
+		Label.Text = tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "")
+	end
 end
 
 function Suite.Tick(Self)
@@ -1383,6 +1412,10 @@ function Suite.Tick(Self)
 		return
 	end
 	local Target
+	Self.Debug = nil
+	if Self.Flags.Farm and Self.Mode ~= "Selected" and next(Self.Selected) ~= nil then
+		Self.Debug = "Targets are ticked but farm mode is " .. tostring(Self.Mode) .. ". Use 'Auto kill selected targets'."
+	end
 	if Self.Flags.Farm then
 		if Self.Mode == "Selected" then
 			Target = Self:SelectedTick(Profile, AttackProfile)
@@ -1580,6 +1613,44 @@ table.insert(Library.InternalConnections, Library.GlobalToggleConnection);]], 1)
 		table.insert(Suite.Connections, Launcher.Activated:Connect(function()
 			Library.NativeToggleInput({KeyCode = Enum.KeyCode.RightControl}, false)
 		end))
+		pcall(function()
+			local Label = Instance.new("TextLabel")
+			Label.Name = "StatusLabel"
+			Label.Size = UDim2.fromOffset(300, 78)
+			Label.Position = UDim2.new(1, -12, 0, 104)
+			Label.AnchorPoint = Vector2.new(1, 0)
+			Label.BackgroundColor3 = Color3.new(0, 0, 0)
+			Label.BackgroundTransparency = 0.35
+			Label.BorderSizePixel = 0
+			Label.TextColor3 = Color3.new(1, 1, 1)
+			Label.Font = Enum.Font.Gotham
+			Label.TextSize = 12
+			Label.TextWrapped = true
+			Label.TextXAlignment = Enum.TextXAlignment.Left
+			Label.TextYAlignment = Enum.TextYAlignment.Top
+			Label.Text = ""
+			Label.Visible = false
+			Label.Parent = Suite.Interface
+			Suite.StatusLabel = Label
+		end)
+		pcall(function()
+			local Button = Instance.new("TextButton")
+			Button.Name = "FarmSwitch"
+			Button.Size = UDim2.fromOffset(80, 36)
+			Button.Position = UDim2.new(1, -12, 0, 62)
+			Button.AnchorPoint = Vector2.new(1, 0)
+			Button.BorderSizePixel = 0
+			Button.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
+			Button.TextColor3 = Color3.new(1, 1, 1)
+			Button.Font = Library.Options.font
+			Button.TextSize = 13
+			Button.Text = "FARM: OFF"
+			Button.Parent = Suite.Interface
+			Suite.FarmButton = Button
+			table.insert(Suite.Connections, Button.Activated:Connect(function()
+				Suite:Set("Farm", not Suite.Flags.Farm)
+			end))
+		end)
 		table.insert(Suite.Connections, Suite.Interface:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 			if Library.Toggled then
 				Window:Center()
@@ -1704,6 +1775,7 @@ task.spawn(function()
 				Suite.Status = "Worker error: " .. string.sub(tostring(Result), 1, 150)
 			end
 		end
+		pcall(Suite.UpdateStatus, Suite)
 		task.wait((Suite.Flags.Farm or Suite.Flags.Aura) and 0.1 or 0.5)
 	end
 end)
