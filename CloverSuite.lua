@@ -32,8 +32,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.16",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false},
+	Version = "2026-12-06.17",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -61,6 +61,10 @@ local Suite = {
 	NextChest = 0,
 	IgnoreEnemy = {},
 	RecordExtras = false,
+	PuzzleAttempts = {},
+	PuzzleNext = {},
+	PuzzleBusyUntil = 0,
+	PuzzleRange = 400,
 	SkillButtons = {},
 	AutoButtons = {},
 	NextButtonScan = 0,
@@ -534,7 +538,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -1575,19 +1579,31 @@ function Suite.ChestTick(Self, Root)
 	return true
 end
 
-function Suite.FindAnyEnemy(Self, Position, Radius)
+function Suite.FindAnyEnemy(Self, Position, Radius, MinionsFirst)
 	local Now = os.clock()
-	local Best, Cost
+	local Best, Cost, BestBoss, BossCost
 	for Model, Record in Self.Enemies do
 		if Self:ValidEnemy(Record) and (Self.IgnoreEnemy[Record] or 0) < Now then
 			local Distance = (Record.Root.Position - Position).Magnitude
-			if Distance <= Radius and (not Cost or Distance < Cost) then
-				Best = Record
-				Cost = Distance
+			if Distance <= Radius then
+				local Boss = false
+				if MinionsFirst then
+					local Definition = Self.Native.Enemies.get(Record.Id)
+					Boss = Definition ~= nil and Self:IsBoss(Definition, Model)
+				end
+				if Boss then
+					if not BossCost or Distance < BossCost then
+						BestBoss = Record
+						BossCost = Distance
+					end
+				elseif not Cost or Distance < Cost then
+					Best = Record
+					Cost = Distance
+				end
 			end
 		end
 	end
-	return Best
+	return Best or BestBoss
 end
 
 -- Replays recorded interactions at one route point, in the order they were recorded.
@@ -1694,6 +1710,134 @@ function Suite.PlayEvent(Self, Event, Origin)
 	end
 end
 
+-- Auto puzzle prompts: levers, oil, lamps, braziers, doors, altars ... (anything that is not a shop, NPC or exit)
+local PuzzleSkipWords = {"exit", "leave", "quit", "abandon", "return", "shop", "merchant", "trade", "talk", "quest", "npc", "trainer", "teacher", "vote", "invite", "party", "respawn", "teleport", "travel", "warp", "town", "lobby", "home"}
+local PuzzleSkipFolders = {"NPCs", "Townsfolk", "RegionNPCs", "TeacherNpcs", "Familiars", "Enemies"}
+local LanternWords = {"lantern", "lamp", "torch"}
+
+local function PuzzleAllowed(Prompt)
+	if ChestLike(Prompt) then
+		return false
+	end
+	local Model = Prompt:FindFirstAncestorOfClass("Model")
+	if Model and Model:FindFirstChildOfClass("Humanoid") then
+		return false
+	end
+	for Index, Name in PuzzleSkipFolders do
+		local Folder = workspace:FindFirstChild(Name)
+		if Folder and Prompt:IsDescendantOf(Folder) then
+			return false
+		end
+	end
+	local Texts = {Prompt.ActionText, Prompt.ObjectText}
+	local Current = Prompt.Parent
+	for Depth = 1, 3 do
+		if Current and Current ~= workspace then
+			table.insert(Texts, Current.Name)
+			Current = Current.Parent
+		end
+	end
+	for Index, Text in Texts do
+		local Lower = string.lower(tostring(Text))
+		for Order, Word in PuzzleSkipWords do
+			if string.find(Lower, Word, 1, true) then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+function Suite.FindPuzzlePrompt(Self, Position)
+	local Now = os.clock()
+	if Now >= (Self.NextPuzzleScan or 0) then
+		Self.NextPuzzleScan = Now + 2
+		local List = {}
+		for Index, Object in workspace:GetDescendants() do
+			if Object:IsA("ProximityPrompt") and PuzzleAllowed(Object) then
+				table.insert(List, Object)
+			end
+		end
+		Self.PuzzleCache = List
+	end
+	local Best, BestPosition, Cost
+	for Index, Prompt in Self.PuzzleCache or {} do
+		if Prompt.Parent and Prompt.Enabled and (Self.PuzzleAttempts[Prompt] or 0) < 4 and Now >= (Self.PuzzleNext[Prompt] or 0) then
+			local At = PromptPosition(Prompt)
+			if At then
+				local Distance = (At - Position).Magnitude
+				if Distance <= Self.PuzzleRange and (not Cost or Distance < Cost) then
+					Best = Prompt
+					BestPosition = At
+					Cost = Distance
+				end
+			end
+		end
+	end
+	return Best, BestPosition
+end
+
+-- Equips and uses a lantern / lamp / torch tool if you have one.
+function Suite.UseLantern(Self)
+	local Now = os.clock()
+	if Now < (Self.NextLantern or 0) then
+		return
+	end
+	local Character = Player.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid then
+		return
+	end
+	local Found
+	for Index, Container in {Character, Player:FindFirstChildOfClass("Backpack")} do
+		if Container and not Found then
+			for Order, Child in Container:GetChildren() do
+				if Child:IsA("Tool") then
+					local Lower = string.lower(Child.Name)
+					for Position, Word in LanternWords do
+						if string.find(Lower, Word, 1, true) then
+							Found = Child
+						end
+					end
+				end
+			end
+		end
+	end
+	if not Found then
+		return
+	end
+	Self.NextLantern = Now + 4
+	if Found.Parent ~= Character then
+		pcall(Humanoid.EquipTool, Humanoid, Found)
+	end
+	task.delay(0.3, function()
+		if Found.Parent then
+			pcall(Found.Activate, Found)
+		end
+	end)
+end
+
+-- Interacts with the nearest untried puzzle prompt. Returns true while busy.
+function Suite.PuzzleTick(Self, Root)
+	local Now = os.clock()
+	if Now < Self.PuzzleBusyUntil then
+		return true
+	end
+	local Prompt, At = Self:FindPuzzlePrompt(Root.Position)
+	if not Prompt then
+		return false
+	end
+	Self.PuzzleAttempts[Prompt] = (Self.PuzzleAttempts[Prompt] or 0) + 1
+	Self.PuzzleNext[Prompt] = Now + 15
+	Self:RequestStream(At)
+	Self:MoveTo(At + Vector3.new(0, 3, 0))
+	FirePrompt(Prompt)
+	Self:UseLantern()
+	Self.PuzzleBusyUntil = Now + 1.5
+	Self.Status = string.format("Dungeon: using %s (try %d)", tostring(Prompt.ActionText ~= "" and Prompt.ActionText or Prompt.Parent and Prompt.Parent.Name or "prompt"), Self.PuzzleAttempts[Prompt])
+	return true
+end
+
 function Suite.DungeonTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
@@ -1716,12 +1860,13 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		if Run.Route then
 			Self:Notify("Dungeon", "Replaying \"" .. tostring(Self.RouteChoice) .. "\" from your current position.", 6, "success")
 		else
-			Self:Notify("Dungeon", "No route selected: clearing nearby enemies and chests only.", 6, "warn")
+			Self:Notify("Dungeon", "Auto clear: fighting every enemy, opening chests and using puzzle prompts.", 6, "warn")
 		end
 	end
 	local Run = Self.Run
 	Self:ScanOutsideEnemies()
-	local Record = Self:FindAnyEnemy(Self.Root.Position, Self.FightRadius)
+	local Auto = not Run.Route
+	local Record = Self:FindAnyEnemy(Self.Root.Position, Auto and 3000 or Self.FightRadius, Auto)
 	if Record then
 		if Self.FightRecord ~= Record then
 			Self.FightRecord = Record
@@ -1752,11 +1897,14 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		Self.Status = "Waiting for character movement control"
 		return nil
 	end
-	if Self.Flags.Chests and Self:ChestTick(Self.Root) then
+	if (Self.Flags.Chests or Auto) and Self:ChestTick(Self.Root) then
 		return nil
 	end
 	if not Run.Route then
-		Self.Status = "Dungeon: no route selected, clearing nearby enemies and chests"
+		if Self.Flags.Puzzles and Self:PuzzleTick(Self.Root) then
+			return nil
+		end
+		Self.Status = "Dungeon: nothing left to fight, open or use. It looks cleared."
 		return nil
 	end
 	local Points = Run.Route.Points
@@ -4276,22 +4424,26 @@ do
 		Controls.Chests = Toggle(Dungeon, "Auto open chests", Suite.Flags.Chests, function(Value)
 			Suite:Set("Chests", Value)
 		end)
-		Suite.Switches.Dungeon = Toggle(Dungeon, "Dungeon auto clear", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
+		Controls.Puzzles = Toggle(Dungeon, "Auto puzzle prompts (levers, lantern, doors)", Suite.Flags.Puzzles, function(Value)
+			Suite:Set("Puzzles", Value)
+		end)
+		Suite.Switches.Dungeon = Toggle(Dungeon, "Dungeon auto clear (no route needed)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
 			Suite:Activate("Dungeon", Value)
 		end)
-		local RouteName = TextInput(Dungeon, "Route name", "e.g. Dungeon1")
+		Note(Dungeon, "Easy way: enter the dungeon, leave Saved routes on None, and turn this on. It fights every loaded enemy (bosses last), opens chests, then uses the nearest levers, oil, lamps and doors it finds (not shops, NPCs or exits), retrying each a few times. Keep Auto puzzle prompts on for that. Everything below this note is the optional advanced route recording.", 98)
+		local RouteName = TextInput(Dungeon, "Route name (advanced)", "e.g. Dungeon1")
 		Controls.RouteList = Dropdown(Dungeon, "Saved routes", {
-			Placeholder = "Choose a route",
+			Placeholder = "None (auto clear, no route)",
 			EmptyText = function()
 				return "No routes yet. Enter a dungeon, type a name and press Record."
 			end,
 			OnSelect = function(Id)
-				Suite.RouteChoice = Id
-				RouteName:Set(Id)
+				Suite.RouteChoice = Id ~= "__none" and Id or nil
+				RouteName:Set(Id ~= "__none" and Id or "")
 			end
 		})
 		local function PublishRoutes()
-			local Items = {}
+			local Items = {{Id = "__none", Label = "None (auto clear, no route)"}}
 			for Index, Name in Suite:RouteNames() do
 				table.insert(Items, {Id = Name, Label = Name})
 			end
@@ -4305,11 +4457,11 @@ do
 			if not Found then
 				Suite.RouteChoice = nil
 			end
-			Controls.RouteList:SetCurrent(Suite.RouteChoice)
+			Controls.RouteList:SetCurrent(Suite.RouteChoice or "__none")
 		end
 		Suite.OnRoutesChanged = PublishRoutes
 		local RecordButton
-		RecordButton = Button(Dungeon, "Record dungeon route", function()
+		RecordButton = Button(Dungeon, "Advanced: record dungeon route", function()
 			Suite:ToggleRecording(RouteName:Get())
 		end, "Record")
 		Suite.OnRecordingChanged = function(On)
