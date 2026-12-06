@@ -19,14 +19,15 @@ local Preferences = Previous and {
 	Depth = Previous.Depth or Previous.Height,
 	LastSeen = type(Previous.LastSeen) == "table" and table.clone(Previous.LastSeen) or nil,
 	SwitchDelay = Previous.SwitchDelay,
-	AttackDelay = Previous.AttackDelay
+	AttackDelay = Previous.AttackDelay,
+	SkillCooldown = Previous.SkillCooldown
 }
 if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.11",
-	Flags = {Farm = false, Aura = false, Bosses = false},
+	Version = "2026-12-06.12",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -38,6 +39,10 @@ local Suite = {
 	LastVisit = {},
 	SwitchDelay = 3,
 	AttackDelay = 0,
+	SkillCooldown = 8,
+	SkillReady = {},
+	NextSkill = 0,
+	NextSmartSwitch = 0,
 	WindowVisible = true,
 	OverlayEnabled = true,
 	Depth = 5,
@@ -61,7 +66,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}} do
@@ -89,6 +94,9 @@ if Preferences then
 	if type(Preferences.AttackDelay) == "number" and Preferences.AttackDelay == Preferences.AttackDelay then
 		Suite.AttackDelay = math.clamp(Preferences.AttackDelay, 0, 3)
 	end
+	if type(Preferences.SkillCooldown) == "number" and Preferences.SkillCooldown == Preferences.SkillCooldown then
+		Suite.SkillCooldown = math.clamp(Preferences.SkillCooldown, 1, 30)
+	end
 	if type(Preferences.Depth) == "number" and Preferences.Depth == Preferences.Depth then
 		Suite.Depth = math.clamp(Preferences.Depth, 1, 50)
 	end
@@ -100,6 +108,36 @@ local AimCosine = 1 / math.sqrt(1 + AimSlope * AimSlope)
 local AimSine = AimSlope * AimCosine
 local LaunchUp = Vector3.new(0, 1, 0)
 local LaunchForward = 3
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local SkillKeys = {
+	{Name = "Z", Code = Enum.KeyCode.Z},
+	{Name = "X", Code = Enum.KeyCode.X},
+	{Name = "C", Code = Enum.KeyCode.C},
+	{Name = "V", Code = Enum.KeyCode.V},
+	{Name = "G", Code = Enum.KeyCode.G},
+	{Name = "F", Code = Enum.KeyCode.F}
+}
+
+-- Sends a key event. Tries VirtualInputManager first, then the executor's keypress/keyrelease.
+local function SendKey(Down, Skill)
+	local Previous = getthreadidentity and getthreadidentity() or nil
+	if setthreadidentity then
+		pcall(setthreadidentity, 8)
+	end
+	local Ok = pcall(function()
+		VirtualInputManager:SendKeyEvent(Down, Skill.Code, false, game)
+	end)
+	if setthreadidentity and Previous then
+		pcall(setthreadidentity, Previous)
+	end
+	if not Ok then
+		local Fallback = Down and keypress or keyrelease
+		if type(Fallback) == "function" then
+			Ok = pcall(Fallback, string.byte(Skill.Name))
+		end
+	end
+	return Ok
+end
 
 local function PredictionVelocity(Target, Profile)
 	local Velocity = Target.Root.AssemblyLinearVelocity
@@ -365,7 +403,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -497,6 +535,9 @@ function Suite.LoadNative(Self)
 		if not Self.Dead and Self.AttackThread == coroutine.running() and Self.AttackAim then
 			return Self.AttackAim
 		end
+		if not Self.Dead and Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
+			return Self.SkillAim
+		end
 		return Self.OriginalAim(...)
 	end
 	Combat.aim = Self.AimAdapter
@@ -612,7 +653,9 @@ end
 function Suite.EnsureWeapon(Self, Profile)
 	local Current = Self.Native.State.slot
 	local Desired = Self.Slot
-	if Desired == "Auto" then
+	if Self.Flags.SmartSwitch then
+		Desired = Self:SmartSlot(Profile, Current)
+	elseif Desired == "Auto" then
 		if Current == "Melee" or Current == "Sword" or Current == "Grimoire" then
 			return true
 		end
@@ -735,6 +778,127 @@ function Suite.Attack(Self, Record, Root, Profile)
 	Self.NextAttack = os.clock() + Profile.Cooldown + Self.AttackDelay
 	Self.CombatStatus = Success and "Attacking " .. Record.Model.Name or "Combat error: " .. string.sub(tostring(Result), 1, 100)
 	return Success
+end
+
+-- Auto skills / smart weapon switching -------------------------------------
+function Suite.SlotAvailable(Self, Profile, Slot)
+	if Slot == "Sword" then
+		return (Profile.equipped and Profile.equipped.sword) and true or false
+	elseif Slot == "Grimoire" then
+		return Profile.grimoire and true or false
+	end
+	return Slot == "Melee"
+end
+
+-- How many of Z/X/C/V/G/F are (estimated) ready on a weapon slot.
+function Suite.ReadySkills(Self, Slot)
+	local Used = Self.SkillReady[Slot]
+	if not Used then
+		return #SkillKeys
+	end
+	local Now, Count = os.clock(), 0
+	for Index, Skill in SkillKeys do
+		if Now >= (Used[Skill.Name] or 0) then
+			Count += 1
+		end
+	end
+	return Count
+end
+
+-- Cycles Grimoire -> Melee -> Sword when every skill of the current weapon is on cooldown.
+function Suite.SmartSlot(Self, Profile, Current)
+	local Order = {"Grimoire", "Melee", "Sword"}
+	local Choice = Self.SmartChoice
+	if not Choice or not Self:SlotAvailable(Profile, Choice) then
+		Choice = Self:SlotAvailable(Profile, Current) and Current or "Melee"
+	end
+	local Now = os.clock()
+	if Self.Flags.Skills and Now >= Self.NextSmartSwitch and Current == Choice and not Self.Native.Combat.busy() and Self:ReadySkills(Choice) == 0 then
+		local Start = 1
+		for Index, Slot in Order do
+			if Slot == Choice then
+				Start = Index
+			end
+		end
+		for Step = 1, #Order - 1 do
+			local Slot = Order[(Start - 1 + Step) % #Order + 1]
+			if Self:SlotAvailable(Profile, Slot) and Self:ReadySkills(Slot) > 0 then
+				Choice = Slot
+				Self.NextSmartSwitch = Now + 1.5
+				break
+			end
+		end
+	end
+	Self.SmartChoice = Choice
+	return Choice
+end
+
+-- Presses the next ready skill key. Returns true if a skill was used this tick.
+function Suite.UseSkills(Self, Record, Root, Profile)
+	if not Self.Flags.Skills or not Record then
+		return false
+	end
+	local Now = os.clock()
+	if Now < Self.NextSkill then
+		return false
+	end
+	local Slot = Self.Native.State.slot
+	if type(Slot) ~= "string" then
+		return false
+	end
+	if Self.Native.Combat.busy() or Player:GetAttribute("SummonLock") == true then
+		return false
+	end
+	if not Self:ValidEnemy(Record) or not Self:InReach(Record, Root, Profile) then
+		return false
+	end
+	local Used = Self.SkillReady[Slot]
+	if not Used then
+		Used = {}
+		Self.SkillReady[Slot] = Used
+	end
+	for Index, Skill in SkillKeys do
+		if Now >= (Used[Skill.Name] or 0) then
+			local Aim = Record.Root.Position + Vector3.new(0, 0.6, 0)
+			if Profile.Projectile and Self.Motion and Self.Motion.Target == Record and Self.Motion.Aim then
+				Aim = Self.Motion.Aim
+			end
+			Self.SkillAim = Aim
+			Self.SkillAimUntil = Now + 0.4
+			Used[Skill.Name] = Now + Self.SkillCooldown
+			Self.NextSkill = Now + 0.45
+			Self.CombatStatus = "Skill " .. Skill.Name .. " (" .. Slot .. ") on " .. Record.Model.Name
+			task.spawn(SendKey, true, Skill)
+			task.delay(0.06, SendKey, false, Skill)
+			return true
+		end
+	end
+	return false
+end
+
+-- Boss Rush: attack the nearest loaded boss, otherwise travel between known boss spots.
+function Suite.BossRushTick(Self, Profile, AttackProfile)
+	local Record = Self:FindBoss()
+	if Record then
+		Self.WasFarming = true
+		Self.LastFarmedId = Record.Id
+		return Self:BossTick(Profile, AttackProfile)
+	end
+	local Set = {}
+	local CurrentRealm = Self.Native.Realm.current()
+	for Id, Info in Self.EnemyInfo do
+		if Info.Boss and (Info.Realm == nil or Info.Realm == CurrentRealm) then
+			Set[Id] = true
+		end
+	end
+	if next(Set) == nil then
+		Self.PendingQuest = nil
+		Self:CloseDialog()
+		Self:StopFollowing()
+		Self.Status = "Boss Rush: no bosses known in this kingdom yet. Walk near one, then press Refresh."
+		return nil
+	end
+	return Self:SelectedTick(Profile, AttackProfile, Set, "bosses")
 end
 
 function Suite.ChooseQuest(Self, Profile)
@@ -1699,6 +1863,9 @@ function Suite.ConfigSnapshot(Self)
 		Depth = Self.Depth,
 		SwitchDelay = Self.SwitchDelay,
 		AttackDelay = Self.AttackDelay,
+		AutoSkills = Self.Flags.Skills,
+		SmartSwitch = Self.Flags.SmartSwitch,
+		SkillCooldown = Self.SkillCooldown,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
 		Bosses = Bosses
@@ -1726,6 +1893,15 @@ function Suite.ConfigApply(Self, Data)
 	end
 	if type(Data.AttackDelay) == "number" then
 		Controls.AttackDelay:Set(Data.AttackDelay)
+	end
+	if Data.AutoSkills ~= nil then
+		Controls.Skills:Set(Data.AutoSkills == true)
+	end
+	if Data.SmartSwitch ~= nil then
+		Controls.SmartSwitch:Set(Data.SmartSwitch == true)
+	end
+	if type(Data.SkillCooldown) == "number" then
+		Controls.SkillCooldown:Set(Data.SkillCooldown)
 	end
 	if Data.ShowStatus ~= nil then
 		Controls.Overlay:Set(Data.ShowStatus == true)
@@ -1758,8 +1934,8 @@ function Suite.UpdateStatus(Self)
 	end
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or not Self.NativeReady)
 	if Label.Visible then
-		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", Quest = "Auto Quest"}
-		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "")
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Quest = "Auto Quest"}
+		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 	end
 end
 
@@ -1838,7 +2014,7 @@ function Suite.Tick(Self)
 		Self:StopFollowing()
 		return
 	end
-	if not Self.Flags.Farm and os.clock() < Self.NextAttack then
+	if not Self.Flags.Farm and not Self.Flags.Skills and os.clock() < Self.NextAttack then
 		return
 	end
 	local AttackProfile = Self:AttackProfile()
@@ -1857,6 +2033,8 @@ function Suite.Tick(Self)
 			else
 				Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedBosses, "bosses")
 			end
+		elseif Self.Mode == "BossRush" then
+			Target = Self:BossRushTick(Profile, AttackProfile)
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -1867,7 +2045,9 @@ function Suite.Tick(Self)
 		Target = Self:FindEnemy(Root, AttackProfile, nil)
 	end
 	if Target then
-		Self:Attack(Target, Root, AttackProfile)
+		if not Self:UseSkills(Target, Root, AttackProfile) then
+			Self:Attack(Target, Root, AttackProfile)
+		end
 	else
 		Self.CombatStatus = "Waiting for a visible enemy in native reach"
 	end
@@ -2641,6 +2821,7 @@ do
 		local Combat = AddTab("Combat")
 		local Farm = AddTab("Auto Farm")
 		local Quest = AddTab("Auto Quest")
+		local Rush = AddTab("Boss Rush")
 		local Travel = AddTab("Movement/TP")
 		local Settings = AddTab("Settings")
 
@@ -2719,6 +2900,13 @@ do
 		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
 			Suite:Set("Aura", Value)
 		end)
+		Controls.Skills = Toggle(Combat, "Auto skills (Z X C V G F)", Suite.Flags.Skills, function(Value)
+			Suite:Set("Skills", Value)
+		end)
+		Controls.SmartSwitch = Toggle(Combat, "Smart weapon switching", Suite.Flags.SmartSwitch, function(Value)
+			Suite:Set("SmartSwitch", Value)
+			Suite.NextEquip = 0
+		end)
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
@@ -2732,6 +2920,10 @@ do
 		Controls.Depth = Slider(Combat, "Farm depth", 1, 50, Suite.Depth, 0.5, function(Value)
 			Suite:SetDepth(Value)
 		end)
+		Controls.SkillCooldown = Slider(Combat, "Skill cooldown estimate (sec)", 1, 30, Suite.SkillCooldown, 0.5, function(Value)
+			Suite.SkillCooldown = Value
+		end)
+		Note(Combat, "Auto skills and smart switching work while Kill aura or a farm is on. Smart switching needs Auto skills, ignores the Attack slot, and cycles Grimoire, Melee and Sword once every skill on the current weapon is on cooldown. Set the cooldown estimate to match your skills.", 86)
 
 		-- Auto Farm (mobs and world bosses you pick)
 		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
@@ -2762,6 +2954,11 @@ do
 			Suite:Set("Bosses", Value)
 		end)
 		Note(Quest, "Takes the highest quest you can do in this kingdom, accepts it from the quest giver, and kills what it asks for.", 56)
+		-- Boss Rush
+		Suite.Switches.BossRush = Toggle(Rush, "Boss Rush", Suite.Flags.Farm and Suite.Mode == "BossRush", function(Value)
+			Suite:Activate("BossRush", Value)
+		end)
+		Note(Rush, "Attacks the nearest loaded boss. When none is loaded it travels to the bosses it has seen or knows spawn areas for in your current kingdom, then keeps going. Only one farm mode runs at a time.", 74)
 
 		-- Movement / TP
 		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
@@ -2927,6 +3124,21 @@ do
 			Suite:ForgetKnownTargets()
 			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
 		end, "Forget")
+		Button(Settings, "Print native API (debug)", function()
+			if not Suite.NativeReady then
+				Suite:Notify("Debug", "Game systems are not ready yet.", 5, "warn")
+				return
+			end
+			for Index, Name in {"Combat", "State", "Kit"} do
+				local Keys = {}
+				for Key, Value in Suite.Native[Name] do
+					table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
+				end
+				table.sort(Keys)
+				print("[Clover] " .. Name .. " = " .. table.concat(Keys, ", "))
+			end
+			Suite:Notify("Debug", "Printed Combat, State and Kit members to the console (F9).", 6, "success")
+		end, "Print")
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
@@ -2972,7 +3184,7 @@ do
 			Name = "StatusLabel",
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -12, 0, 92),
-			Size = UDim2.fromOffset(300, 84),
+			Size = UDim2.fromOffset(300, 100),
 			BackgroundColor3 = Color3.new(0, 0, 0),
 			BackgroundTransparency = 0.35,
 			BorderSizePixel = 0,
