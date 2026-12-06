@@ -21,7 +21,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.6",
+	Version = "2026-12-06.7",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1006,7 +1006,7 @@ function Suite.FindBoss(Self)
 	for Model, Record in Self.Enemies do
 		if Self:ValidEnemy(Record) then
 			local Definition = Self.Native.Enemies.get(Record.Id)
-			if Definition and Definition.boss == true then
+			if Definition and Self:IsBoss(Definition, Model) then
 				local Distance = (Record.Root.Position - Self.Root.Position).Magnitude
 				if not Cost or Distance < Cost then
 					Best = Record
@@ -1132,6 +1132,67 @@ function Suite.TeleportNearest(Self, Set, Label)
 	Self:TeleportTarget(BestId)
 end
 
+function Suite.IsBoss(Self, Definition, Model)
+	if Definition.boss == true or Definition.worldBoss == true or Definition.isBoss == true then
+		return true
+	end
+	if Model and (Model:GetAttribute("Boss") == true or Model:GetAttribute("WorldBoss") == true or Model:GetAttribute("IsBoss") == true) then
+		return true
+	end
+	return false
+end
+
+function Suite.RefreshNow(Self)
+	if not Self.NativeReady then
+		Self:Notify("Refresh", "Game systems are not ready yet: " .. tostring(Self.NativeStatus), 7, "warn")
+		return
+	end
+	local Ok, Result = pcall(Self.RefreshTargets, Self)
+	if not Ok then
+		Self:Notify("Refresh", "Error: " .. string.sub(tostring(Result), 1, 120), 8, "error")
+		return
+	end
+	local Mobs, Bosses, Loaded = 0, 0, 0
+	for Id, Info in Self.EnemyInfo do
+		if Info.Boss then
+			Bosses += 1
+		else
+			Mobs += 1
+		end
+	end
+	for Model in Self.Enemies do
+		Loaded += 1
+	end
+	Self:Notify("Refresh", string.format("Mobs in list: %d | bosses in list: %d | enemies loaded around you: %d%s", Mobs, Bosses, Loaded, Self.TargetsStatus and ("\n" .. Self.TargetsStatus) or ""), 7, Loaded > 0 and "success" or "warn")
+end
+
+function Suite.ListLoaded(Self)
+	if not Self.NativeReady then
+		Self:Notify("Enemies", "Game systems are not ready yet: " .. tostring(Self.NativeStatus), 7, "warn")
+		return
+	end
+	local Lines, Count = {}, 0
+	for Model, Record in Self.Enemies do
+		Count += 1
+		local Definition = type(Record.Id) == "string" and Self.Native.Enemies.get(Record.Id) or nil
+		local Names = {}
+		for Key in Model:GetAttributes() do
+			table.insert(Names, Key)
+		end
+		table.sort(Names)
+		local Line = string.format("%s [%s] boss=%s attrs: %s", Model.Name, tostring(Record.Id), tostring(Definition and Self:IsBoss(Definition, Model)), table.concat(Names, ","))
+		print("[Clover] " .. Line)
+		if Count <= 6 then
+			table.insert(Lines, Line)
+		end
+	end
+	if Count == 0 then
+		Self:Notify("Enemies", "No enemies are loaded around you. Walk closer to some, then try again.", 7, "warn")
+		return
+	end
+	Self:Notify("Enemies", Count .. " loaded (full list printed to the console):\n" .. table.concat(Lines, "\n"), 12, "success")
+end
+
 function Suite.AddInfo(Self, Id, Info)
 	if not Self.EnemyInfo[Id] then
 		Self.EnemyInfo[Id] = Info
@@ -1153,7 +1214,7 @@ function Suite.CollectTargets(Self)
 					Id = Quest.enemy,
 					City = Quest.city,
 					Realm = Realm,
-					Boss = Definition.boss == true,
+					Boss = Self:IsBoss(Definition),
 					Level = Quest.minLevel,
 					Name = Definition.name or Quest.enemy
 				})
@@ -1170,7 +1231,7 @@ function Suite.CollectTargets(Self)
 				if Definition then
 					Self:AddInfo(Zone.enemy, {
 						Id = Zone.enemy,
-						Boss = Definition.boss == true,
+						Boss = Self:IsBoss(Definition),
 						Level = 0,
 						Name = Definition.name or Zone.enemy
 					})
@@ -1189,7 +1250,7 @@ function Suite.CollectTargets(Self)
 					Self:AddInfo(Record.Id, {
 						Id = Record.Id,
 						Realm = CurrentRealm,
-						Boss = Definition.boss == true,
+						Boss = Self:IsBoss(Definition, Model),
 						Level = 0,
 						Name = Definition.name or Model.Name
 					})
@@ -2299,8 +2360,11 @@ do
 			Suite.Target = nil
 		end})
 		Button(Farm, "Refresh mob list", function()
-			Suite.ForceScan = true
+			Suite:RefreshNow()
 		end, "Refresh")
+		Button(Farm, "Show enemies around me", function()
+			Suite:ListLoaded()
+		end, "Show")
 		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. Targets in other kingdoms are skipped.", 74)
 
 		-- Auto Quest
