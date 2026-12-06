@@ -8,23 +8,30 @@ local CollectionService = game:GetService("CollectionService")
 local Player = Players.LocalPlayer
 local Previous = Environment.CloverSuite
 local Preferences = Previous and {
-	Flags = table.clone(Previous.Flags),
+	Flags = type(Previous.Flags) == "table" and table.clone(Previous.Flags) or {},
 	Slot = Previous.Slot,
 	Mode = Previous.Mode,
-	Selected = Previous.Selected and table.clone(Previous.Selected),
-	Visible = Previous.Library and Previous.Library.Toggled,
+	SelectedMobs = type(Previous.SelectedMobs) == "table" and table.clone(Previous.SelectedMobs) or nil,
+	SelectedBosses = type(Previous.SelectedBosses) == "table" and table.clone(Previous.SelectedBosses) or nil,
+	Visible = Previous.WindowVisible,
+	Overlay = Previous.OverlayEnabled,
 	Depth = Previous.Depth or Previous.Height
 }
 if Previous then
-	Previous:Destroy()
+	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.4",
+	Version = "2026-12-06.5",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
-	Selected = {},
+	SelectedMobs = {},
+	SelectedBosses = {},
 	EnemyInfo = {},
+	Switches = {},
+	Controls = {},
+	WindowVisible = true,
+	OverlayEnabled = true,
 	Depth = 5,
 	Native = {},
 	Connections = {},
@@ -43,14 +50,23 @@ if Preferences then
 	for Key in Suite.Flags do
 		Suite.Flags[Key] = Preferences.Flags[Key] == true
 	end
-	Suite.Slot = Preferences.Slot
-	Suite.Mode = (Preferences.Mode == "World Boss" or Preferences.Mode == "Selected") and Preferences.Mode or "Mobs"
-	if type(Preferences.Selected) == "table" then
-		for Id, On in Preferences.Selected do
-			if On == true then
-				Suite.Selected[Id] = true
+	if type(Preferences.Slot) == "string" then
+		Suite.Slot = Preferences.Slot
+	end
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" then
+		Suite.Mode = Preferences.Mode
+	end
+	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}} do
+		if type(Pair[2]) == "table" then
+			for Id, On in Pair[2] do
+				if On == true then
+					Suite[Pair[1]][Id] = true
+				end
 			end
 		end
+	end
+	if Preferences.Overlay == false then
+		Suite.OverlayEnabled = false
 	end
 	if type(Preferences.Depth) == "number" and Preferences.Depth == Preferences.Depth then
 		Suite.Depth = math.clamp(Preferences.Depth, 1, 50)
@@ -328,25 +344,36 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Self.Flags[Key] == nil then
-		return
-	end
-	local Control = Self.Controls and Self.Controls[Key]
-	if Control and Control:Get() ~= (Value == true) then
-		Control:Set(Value == true)
+	if Key ~= "Aura" and Key ~= "Bosses" then
 		return
 	end
 	Self.Flags[Key] = Value == true
-	if Key == "Farm" and not Value then
+end
+
+function Suite.RefreshSwitches(Self)
+	for Mode, Control in Self.Switches do
+		Control:Set(Self.Flags.Farm and Self.Mode == Mode, true)
+	end
+end
+
+function Suite.Activate(Self, Mode, On)
+	if Self.Dead then
+		return
+	end
+	if On then
+		if Self.Mode ~= Mode or not Self.Flags.Farm then
+			Self.Target = nil
+			Self.PendingQuest = nil
+			Self:StopFollowing()
+			Self:CloseDialog()
+		end
+		Self.Mode = Mode
+		Self.Flags.Farm = true
+	elseif Self.Mode == Mode and Self.Flags.Farm then
+		Self.Flags.Farm = false
 		Self:CancelWork()
 	end
-	if Key == "Farm" then
-		local Auto = Self.Controls and Self.Controls.AutoSelected
-		local Want = Value == true and Self.Mode == "Selected"
-		if Auto and Auto:Get() ~= Want then
-			Auto:Set(Want)
-		end
-	end
+	Self:RefreshSwitches()
 end
 
 function Suite.Destroy(Self)
@@ -375,14 +402,8 @@ function Suite.Destroy(Self)
 	if Self.AimAdapter and Self.Native.Combat and Self.Native.Combat.aim == Self.AimAdapter then
 		Self.Native.Combat.aim = Self.OriginalAim
 	end
-	if Self.StatusLabel then
-		pcall(Self.StatusLabel.Destroy, Self.StatusLabel)
-	end
-	if Self.FarmButton then
-		pcall(Self.FarmButton.Destroy, Self.FarmButton)
-	end
-	if Self.Library then
-		pcall(Self.Library.Destroy, Self.Library)
+	if Self.Gui then
+		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
 
@@ -1037,29 +1058,32 @@ function Suite.TargetPosition(Self, Id, Root)
 end
 
 function Suite.TeleportTarget(Self, Id)
-	local Library = Self.Library
 	local Info = Id and Self.EnemyInfo[Id]
 	if not Info then
-		Library:NotifyWarn("Teleport", "Pick a target first.", 5)
+		Self:Notify("Teleport", "Pick a target first.", 5, "warn")
 		return false
 	end
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
 	if not Root or not Humanoid or Humanoid.Health <= 0 or Root.Anchored or Player:GetAttribute("Warping") == true then
-		Library:NotifyWarn("Teleport", "Character is not ready (dead, warping or anchored).", 5)
+		Self:Notify("Teleport", "Character is not ready (dead, warping or anchored).", 5, "warn")
+		return false
+	end
+	if not Self.NativeReady then
+		Self:Notify("Teleport", "The game systems are still loading.", 5, "warn")
 		return false
 	end
 	Self.Character = Character
 	Self.Root = Root
 	Self.Humanoid = Humanoid
 	if Info.Realm ~= nil and Info.Realm ~= Self.Native.Realm.current() then
-		Library:NotifyWarn("Teleport", tostring(Info.Name) .. " is in another kingdom (" .. tostring(Info.Realm) .. "). Travel there in-game first.", 6)
+		Self:Notify("Teleport", tostring(Info.Name) .. " is in another kingdom (" .. tostring(Info.Realm) .. "). Travel there in-game first.", 6, "warn")
 		return false
 	end
 	local Position, Source = Self:TargetPosition(Id, Root)
 	if not Position then
-		Library:NotifyWarn("Teleport", "No known location for " .. tostring(Info.Name) .. " (not spawned and no spawn area in the game data).", 6)
+		Self:Notify("Teleport", "No known location for " .. tostring(Info.Name) .. " (not spawned and no spawn area in the game data).", 6, "warn")
 		return false
 	end
 	Self:RequestStream(Position)
@@ -1071,24 +1095,24 @@ function Suite.TeleportTarget(Self, Id)
 	Root.CFrame = CFrame.new(Destination)
 	Root.AssemblyLinearVelocity = Vector3.zero
 	Root.AssemblyAngularVelocity = Vector3.zero
-	Library:Notify("Teleport", "Moved to " .. tostring(Info.Name) .. " (" .. Source .. ").", 4, {level = "success"})
+	Self:Notify("Teleport", "Moved to " .. tostring(Info.Name) .. " (" .. Source .. ").", 4, "success")
 	return true
 end
 
-function Suite.TeleportNearest(Self)
+function Suite.TeleportNearest(Self, Set, Label)
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-	if not Root then
-		Self.Library:NotifyWarn("Teleport", "Character is not ready.", 5)
+	if not Root or not Self.NativeReady then
+		Self:Notify("Teleport", "Character or game systems are not ready.", 5, "warn")
 		return
 	end
-	if next(Self.Selected) == nil then
-		Self.Library:NotifyWarn("Teleport", "Tick at least one target first.", 5)
+	if next(Set) == nil then
+		Self:Notify("Teleport", "Select at least one of the " .. Label .. " first (Auto Farm tab).", 5, "warn")
 		return
 	end
 	local CurrentRealm = Self.Native.Realm.current()
 	local BestId, BestDistance
-	for Id in Self.Selected do
+	for Id in Set do
 		local Info = Self.EnemyInfo[Id]
 		if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
 			local Position = Self:TargetPosition(Id, Root)
@@ -1102,14 +1126,15 @@ function Suite.TeleportNearest(Self)
 		end
 	end
 	if not BestId then
-		Self.Library:NotifyWarn("Teleport", "None of the selected targets has a known location in this kingdom.", 6)
+		Self:Notify("Teleport", "None of the selected " .. Label .. " has a known location in this kingdom.", 6, "warn")
 		return
 	end
 	Self:TeleportTarget(BestId)
 end
 
 function Suite.BuildTargets(Self)
-	if Self.TargetsBuilt or not Self.NativeReady or not Self.Window then
+	local Controls = Self.Controls
+	if Self.TargetsBuilt or not Self.NativeReady or not Controls.MobList then
 		return
 	end
 	Self.TargetsBuilt = true
@@ -1166,83 +1191,37 @@ function Suite.BuildTargets(Self)
 		if RealmA ~= RealmB then
 			return RealmA < RealmB
 		end
-		if A.Boss ~= B.Boss then
-			return not A.Boss
-		end
 		if A.Level ~= B.Level then
 			return A.Level < B.Level
 		end
 		return A.Id < B.Id
 	end)
-	local Controls = Self.Controls
-	local Tab = Self.Window:Tab("Auto Farm")
-	Tab:Section("Auto kill")
-	Controls.AutoSelected = Tab:Toggle("Auto kill selected targets", {flag = "AutoSelected", default = false}, function(Value)
-		if Value then
-			Self.Mode = "Selected"
-			Self.Target = nil
-			if Controls.Mode and Controls.Mode:Get() ~= "Selected" then
-				Controls.Mode:Set("Selected", false)
-			end
-		end
-		Self:Set("Farm", Value)
-	end)
-	Tab:Button("Show status", function()
-		Self.Library:Notify("Status", tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. "\n" .. tostring(Self.NativeStatus), 8)
-	end)
-	Tab:Label("Tick targets below. It kills loaded ones and visits spawn areas of the rest.", {textSize = 11})
-
-	local Labels, LabelToId, Seen = {}, {}, {}
+	local Mobs, Bosses, All = {}, {}, {}
 	for Index, Info in List do
-		local Label = (Info.Boss and "[Boss] " or "") .. tostring(Info.Name) .. (Info.City and (" - " .. tostring(Info.City)) or "")
-		if Seen[Label] then
-			Label = Label .. " (" .. Info.Id .. ")"
-		end
-		Seen[Label] = true
-		Info.Label = Label
-		table.insert(Labels, Label)
-		LabelToId[Label] = Info.Id
-	end
-
-	local LastGroup
-	for Index, Info in List do
+		local Label = tostring(Info.Name) .. (Info.City and (" - " .. tostring(Info.City)) or "")
 		local Group = Info.Realm ~= nil and tostring(Info.Realm) or "Other"
-		if Group ~= LastGroup then
-			Tab:Section(Group)
-			LastGroup = Group
-		end
-		Tab:Toggle(Info.Label, {flag = "Target_" .. Info.Id, default = Self.Selected[Info.Id] == true}, function(Value)
-			Self.Selected[Info.Id] = Value == true or nil
-			Self.Target = nil
-		end)
+		table.insert(Info.Boss and Bosses or Mobs, {Id = Info.Id, Label = Label, Group = Group})
+		table.insert(All, {Id = Info.Id, Label = (Info.Boss and "[Boss] " or "") .. Label, Group = Group})
 	end
-
-	Tab:Section("Teleport")
-	if #Labels > 0 then
-		Self.TeleportChoice = LabelToId[Labels[1]]
-		Controls.TeleportTarget = Tab:Dropdown("Teleport to", {flag = "TeleportTarget", list = Labels}, function(Value)
-			Self.TeleportChoice = LabelToId[Value] or Self.TeleportChoice
-		end)
-		pcall(Controls.TeleportTarget.Set, Controls.TeleportTarget, Labels[1], false)
+	Controls.MobList:SetItems(Mobs)
+	Controls.BossList:SetItems(Bosses)
+	Controls.TeleportList:SetItems(All)
+	if #All > 0 and not Self.TeleportChoice then
+		Self.TeleportChoice = All[1].Id
+		Controls.TeleportList:SetCurrent(All[1].Id)
 	end
-	Tab:Button("Teleport to chosen target", function()
-		Self:TeleportTarget(Self.TeleportChoice)
-	end)
-	Tab:Button("Teleport to nearest selected", function()
-		Self:TeleportNearest()
-	end)
 end
 
-function Suite.SelectedTick(Self, Profile, AttackProfile)
+function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
 	local CurrentRealm = Self.Native.Realm.current()
 	local Record = Self.Target
-	local Valid = Record and Self.Selected[Record.Id] and Self:ValidEnemy(Record)
+	local Valid = Record and Set[Record.Id] and Self:ValidEnemy(Record)
 	if not Valid or os.clock() >= (Self.NextTarget or 0) then
 		local Best, Cost
 		local Total, Loaded, OtherKingdom = 0, 0, 0
-		for Id in Self.Selected do
+		for Id in Set do
 			Total += 1
 			local Info = Self.EnemyInfo[Id]
 			if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
@@ -1279,16 +1258,16 @@ function Suite.SelectedTick(Self, Profile, AttackProfile)
 		return Record
 	end
 	Self:StopFollowing()
-	if next(Self.Selected) == nil then
-		Self.Status = "No targets selected in the Targets tab"
+	if next(Set) == nil then
+		Self.Status = "No " .. Label .. " selected. Pick some in the Auto Farm tab."
 		return nil
 	end
 	if os.clock() < (Self.NextScout or 0) then
-		Self.Status = "Waiting for selected targets to spawn"
+		Self.Status = "Waiting for selected " .. Label .. " to spawn"
 		return nil
 	end
 	local BestZone, BestCost
-	for Id in Self.Selected do
+	for Id in Set do
 		local Info = Self.EnemyInfo[Id]
 		if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
 			local Ok, Zone = pcall(Self.GetZone, Self, {enemy = Id, city = Info.City})
@@ -1302,7 +1281,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile)
 		end
 	end
 	if not BestZone then
-		Self.Status = "No spawn area found for the selected targets in this kingdom"
+		Self.Status = "No spawn area found for the selected " .. Label .. " in this kingdom"
 		return nil
 	end
 	Self.Status = "Checking the next selected spawn area"
@@ -1324,9 +1303,10 @@ function Suite.UpdateStatus(Self)
 	if not Label or not Label.Parent then
 		return
 	end
-	Label.Visible = Self.Flags.Farm or Self.Flags.Aura or not Self.NativeReady
+	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or not Self.NativeReady)
 	if Label.Visible then
-		Label.Text = tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "")
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", Quest = "Auto Quest"}
+		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "")
 	end
 end
 
@@ -1413,14 +1393,15 @@ function Suite.Tick(Self)
 	end
 	local Target
 	Self.Debug = nil
-	if Self.Flags.Farm and Self.Mode ~= "Selected" and next(Self.Selected) ~= nil then
-		Self.Debug = "Targets are ticked but farm mode is " .. tostring(Self.Mode) .. ". Use 'Auto kill selected targets'."
-	end
 	if Self.Flags.Farm then
-		if Self.Mode == "Selected" then
-			Target = Self:SelectedTick(Profile, AttackProfile)
-		elseif Self.Mode == "World Boss" then
-			Target = Self:BossTick(Profile, AttackProfile)
+		if Self.Mode == "Mobs" then
+			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
+		elseif Self.Mode == "Bosses" then
+			if next(Self.SelectedBosses) == nil then
+				Target = Self:BossTick(Profile, AttackProfile)
+			else
+				Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedBosses, "bosses")
+			end
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -1438,69 +1419,751 @@ function Suite.Tick(Self)
 end
 
 do
-	local Success, Library = pcall(function()
-		local Cached = Environment.CloverWally
-		local Source = type(Cached) == "table" and Cached.Revision == "305b055f1e18f140d82a8debe509c99d31423805" and Cached.NativeConnections == true and Cached.Source
-		if type(Source) ~= "string" then
-			local Parts = {}
-			for Index = 1, 4 do
-				Parts[Index] = game:HttpGet("https://raw.githubusercontent.com/theneutral0ne/wally-modified/305b055f1e18f140d82a8debe509c99d31423805/wally-modified-parts/part" .. Index .. ".lua")
-				if Suite.Dead then
-					return nil
+	local TweenService = game:GetService("TweenService")
+	local Theme = {
+		Window = Color3.fromRGB(9, 9, 9),
+		Bar = Color3.fromRGB(13, 13, 13),
+		Row = Color3.fromRGB(18, 18, 18),
+		Pill = Color3.fromRGB(32, 32, 34),
+		Off = Color3.fromRGB(72, 72, 78),
+		Accent = Color3.fromRGB(88, 116, 255),
+		Text = Color3.fromRGB(240, 240, 240),
+		Muted = Color3.fromRGB(150, 150, 156),
+		Danger = Color3.fromRGB(190, 55, 55),
+		Good = Color3.fromRGB(70, 190, 110),
+		Warn = Color3.fromRGB(230, 170, 60)
+	}
+	local function New(Class, Props, Parent)
+		local Object = Instance.new(Class)
+		for Key, Value in Props do
+			Object[Key] = Value
+		end
+		Object.Parent = Parent
+		return Object
+	end
+	local function Round(Object, Radius)
+		New("UICorner", {CornerRadius = UDim.new(0, Radius)}, Object)
+	end
+	local function Hook(Signal, Callback)
+		table.insert(Suite.Connections, Signal:Connect(Callback))
+	end
+	local function IsPress(Input)
+		return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+	end
+	local function IsMove(Input)
+		return Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch
+	end
+
+	local Ready, Failure = pcall(function()
+		local Gui = New("ScreenGui", {
+			Name = "CloverSuite",
+			ResetOnSpawn = false,
+			DisplayOrder = 1000,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		})
+		pcall(function()
+			Gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+		end)
+		local Hidden = type(gethui) == "function" and gethui() or nil
+		local Placed = pcall(function()
+			Gui.Parent = Hidden or game:GetService("CoreGui")
+		end)
+		if not Placed or not Gui.Parent then
+			Gui.Parent = Player:FindFirstChildOfClass("PlayerGui")
+		end
+		Suite.Gui = Gui
+		local Controls = Suite.Controls
+
+		-- Toast notifications
+		local Toasts = New("Frame", {
+			Name = "Toasts",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 0, 8),
+			Size = UDim2.fromOffset(320, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1
+		}, Gui)
+		New("UIListLayout", {Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, Toasts)
+		function Suite.Notify(Self, Title, Text, Duration, Level)
+			if Self.Dead or not Toasts.Parent then
+				return
+			end
+			local Colors = {warn = Theme.Warn, error = Theme.Danger, success = Theme.Good}
+			local Toast = New("Frame", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundColor3 = Theme.Bar,
+				BorderSizePixel = 0
+			}, Toasts)
+			Round(Toast, 8)
+			New("UIStroke", {Color = Colors[Level] or Theme.Accent, Thickness = 1}, Toast)
+			New("UIPadding", {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, Toast)
+			New("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				RichText = true,
+				Text = "<b>" .. tostring(Title) .. "</b>\n" .. tostring(Text),
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Toast)
+			task.delay(Duration or 4, function()
+				if Toast.Parent then
+					Toast:Destroy()
+				end
+			end)
+		end
+
+		-- Window
+		local Window = New("Frame", {
+			Name = "Window",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(560, 340),
+			BackgroundColor3 = Theme.Window,
+			BorderSizePixel = 0,
+			Active = true,
+			ClipsDescendants = true
+		}, Gui)
+		Round(Window, 12)
+		New("UIStroke", {Color = Color3.fromRGB(45, 45, 50), Thickness = 1}, Window)
+		Suite.Window = Window
+
+		local function Fit()
+			local View = Gui.AbsoluteSize
+			if View.X < 50 or View.Y < 50 then
+				View = Vector2.new(900, 500)
+			end
+			Window.Size = UDim2.fromOffset(math.clamp(View.X - 24, 300, 560), math.clamp(View.Y - 24, 220, 340))
+		end
+		Fit()
+		Hook(Gui:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+
+		local function SetVisible(Value)
+			Window.Visible = Value
+			Suite.WindowVisible = Value
+		end
+
+		local Bar = New("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Theme.Bar, BorderSizePixel = 0}, Window)
+		New("TextLabel", {
+			Position = UDim2.fromOffset(16, 6),
+			Size = UDim2.new(1, -110, 0, 24),
+			BackgroundTransparency = 1,
+			Text = "Clover Hub | Clover Adventure",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 17,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd
+		}, Bar)
+		New("TextLabel", {
+			Position = UDim2.fromOffset(16, 30),
+			Size = UDim2.new(1, -110, 0, 16),
+			BackgroundTransparency = 1,
+			Text = "v" .. Suite.Version,
+			TextColor3 = Theme.Muted,
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Bar)
+		local Minimize = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -52, 0.5, 0),
+			Size = UDim2.fromOffset(34, 30),
+			BackgroundColor3 = Theme.Pill,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "-",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 18
+		}, Bar)
+		Round(Minimize, 8)
+		local Close = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(34, 30),
+			BackgroundColor3 = Theme.Pill,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "X",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 14
+		}, Bar)
+		Round(Close, 8)
+		Hook(Minimize.Activated, function()
+			SetVisible(false)
+		end)
+		local CloseArmed = false
+		Hook(Close.Activated, function()
+			if CloseArmed then
+				Suite:Destroy()
+				return
+			end
+			CloseArmed = true
+			Close.Text = "?"
+			Close.BackgroundColor3 = Theme.Danger
+			task.delay(2, function()
+				CloseArmed = false
+				if Close.Parent then
+					Close.Text = "X"
+					Close.BackgroundColor3 = Theme.Pill
+				end
+			end)
+		end)
+
+		-- Dragging by the title bar
+		local Dragging, DragStart, StartPosition
+		Hook(Bar.InputBegan, function(Input)
+			if IsPress(Input) then
+				Dragging = true
+				DragStart = Input.Position
+				StartPosition = Window.Position
+			end
+		end)
+		Hook(UserInputService.InputChanged, function(Input)
+			if Dragging and IsMove(Input) then
+				local Delta = Input.Position - DragStart
+				Window.Position = UDim2.new(StartPosition.X.Scale, StartPosition.X.Offset + Delta.X, StartPosition.Y.Scale, StartPosition.Y.Offset + Delta.Y)
+			end
+		end)
+		Hook(UserInputService.InputEnded, function(Input)
+			if IsPress(Input) then
+				Dragging = false
+			end
+		end)
+
+		-- Sidebar and content
+		local Sidebar = New("ScrollingFrame", {
+			Position = UDim2.fromOffset(10, 60),
+			Size = UDim2.new(0, 132, 1, -70),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 2,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y
+		}, Window)
+		New("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, Sidebar)
+		local Content = New("Frame", {
+			Position = UDim2.fromOffset(150, 60),
+			Size = UDim2.new(1, -160, 1, -70),
+			BackgroundTransparency = 1
+		}, Window)
+
+		local Tabs = {}
+		local Select
+		local function AddTab(Name)
+			local Page = New("ScrollingFrame", {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ScrollBarThickness = 3,
+				CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				Visible = false
+			}, Content)
+			New("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, Page)
+			New("UIPadding", {PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)}, Page)
+			local Button = New("TextButton", {
+				Size = UDim2.new(1, -4, 0, 38),
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = Name,
+				TextColor3 = Theme.Muted,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				LayoutOrder = #Tabs + 1
+			}, Sidebar)
+			Round(Button, 8)
+			local Mark = New("Frame", {
+				Size = UDim2.fromOffset(3, 18),
+				Position = UDim2.new(0, 5, 0.5, -9),
+				BackgroundColor3 = Theme.Text,
+				BorderSizePixel = 0,
+				Visible = false
+			}, Button)
+			Round(Mark, 2)
+			local Tab = {Name = Name, Page = Page, Button = Button, Mark = Mark, Order = 0}
+			table.insert(Tabs, Tab)
+			Hook(Button.Activated, function()
+				Select(Tab)
+			end)
+			return Tab
+		end
+		Select = function(Chosen)
+			for Index, Tab in Tabs do
+				local On = Tab == Chosen
+				Tab.Page.Visible = On
+				Tab.Mark.Visible = On
+				Tab.Button.TextColor3 = On and Theme.Text or Theme.Muted
+			end
+		end
+
+		-- Row builders
+		local function Row(Tab, Height)
+			Tab.Order += 1
+			local Frame = New("Frame", {
+				Size = UDim2.new(1, 0, 0, Height or 46),
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				LayoutOrder = Tab.Order
+			}, Tab.Page)
+			Round(Frame, 10)
+			return Frame
+		end
+		local function RowLabel(Frame, Text, Width)
+			return New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 0),
+				Size = UDim2.new(Width or 0.6, -14, 1, 0),
+				Text = Text,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+		end
+		local function Note(Tab, Text, Height)
+			local Frame = Row(Tab, Height or 50)
+			New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 0),
+				Size = UDim2.new(1, -28, 1, 0),
+				Text = Text,
+				TextColor3 = Theme.Muted,
+				Font = Enum.Font.Gotham,
+				TextSize = 12,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+		end
+		local function Toggle(Tab, Name, Default, Callback)
+			local Frame = Row(Tab, 48)
+			RowLabel(Frame, Name)
+			local Track = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -14, 0.5, 0),
+				Size = UDim2.fromOffset(48, 26),
+				BackgroundColor3 = Theme.Off,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = ""
+			}, Frame)
+			Round(Track, 13)
+			local Knob = New("Frame", {
+				Size = UDim2.fromOffset(20, 20),
+				Position = UDim2.fromOffset(3, 3),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0
+			}, Track)
+			Round(Knob, 10)
+			local Control = {Value = Default == true}
+			local function Paint(Animate)
+				local Color = Control.Value and Theme.Accent or Theme.Off
+				local Position = Control.Value and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3)
+				if Animate then
+					TweenService:Create(Track, TweenInfo.new(0.12), {BackgroundColor3 = Color}):Play()
+					TweenService:Create(Knob, TweenInfo.new(0.12), {Position = Position}):Play()
+				else
+					Track.BackgroundColor3 = Color
+					Knob.Position = Position
 				end
 			end
-			Source = table.concat(Parts, "\n")
-			local Replaced
-			Source, Replaced = string.gsub(Source, "(\n%s*)(UserInputService%.[%w]+:Connect%b())", "%1table.insert(Library.InternalConnections, %2)")
-			assert(Replaced == 4, "Wally input connections were not found")
-			Source, Replaced = string.gsub(Source, "Library%.GlobalToggleConnection = UserInputService%.InputBegan:Connect%(function%(Key, Gpe%)", "Library.NativeToggleInput = function(Key, Gpe)", 1)
-			assert(Replaced == 1, "Wally toggle handler was not found")
-			Source, Replaced = string.gsub(Source, "end%);%s*table%.insert%(Library%.InternalConnections, Library%.GlobalToggleConnection%);", [[
-end;
-Library.GlobalToggleConnection = UserInputService.InputBegan:Connect(Library.NativeToggleInput);
-table.insert(Library.InternalConnections, Library.GlobalToggleConnection);]], 1)
-			assert(Replaced == 1, "Wally toggle connection was not found")
-			Source = string.gsub(Source, "if %(not Gpe%) then", "if not Gpe and not UserInputService:GetFocusedTextBox() then", 1)
+			Paint(false)
+			function Control.Get(Self)
+				return Self.Value
+			end
+			function Control.Set(Self, Value, Silent)
+				Value = Value == true
+				if Self.Value == Value then
+					return
+				end
+				Self.Value = Value
+				Paint(true)
+				if not Silent and Callback then
+					Callback(Value)
+				end
+			end
+			Hook(Track.Activated, function()
+				Control:Set(not Control.Value)
+			end)
+			return Control
 		end
-		local Chunk, Failure = loadstring(Source, "CloverWally")
-		assert(Chunk, Failure)
-		Environment.CloverWally = {Revision = "305b055f1e18f140d82a8debe509c99d31423805", NativeConnections = true, Source = Source}
-		return Chunk()
-	end)
-	if Suite.Dead then
-		return Suite
-	end
-	if not Success then
-		Suite:Destroy()
-		error("Wally Modified failed to load: " .. tostring(Library), 0)
-	end
-	Suite.Library = Library
-	local Ready, Failure = pcall(function()
-		local WindowOptions = {
-			itemspacing = 2,
-			persistwindow = false,
-			usehiddengui = true,
-			underlinecolor = "rainbow",
-			togglestyle = "checkmark",
-			mintextsize = 8
-		}
-		local Window = Library:CreateWindow("Clover Adventure", WindowOptions)
-		Suite.Window = Window
-		Suite.Interface = Library.RootGui
-		Suite.Interface.Name = "CloverSuite"
-		Suite.Interface.DisplayOrder = 1000
-		Suite.Interface.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
-		local Controls = {}
-		Suite.Controls = Controls
-		local Main = Window:Tab("Main")
-		Controls.Codes = Main:Button("Claim all codes", function()
+		local function Button(Tab, Name, Callback, Text)
+			local Frame = Row(Tab, 48)
+			RowLabel(Frame, Name)
+			local Click = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -12, 0.5, 0),
+				Size = UDim2.fromOffset(78, 30),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = Text or "Run",
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 13
+			}, Frame)
+			Round(Click, 8)
+			Hook(Click.Activated, Callback)
+			return Click
+		end
+		local function Slider(Tab, Name, Min, Max, Default, Step, Callback)
+			local Frame = Row(Tab, 62)
+			local Label = New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 6),
+				Size = UDim2.new(1, -28, 0, 22),
+				Text = Name,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+			local Track = New("Frame", {
+				Position = UDim2.new(0, 14, 0, 40),
+				Size = UDim2.new(1, -28, 0, 6),
+				BackgroundColor3 = Theme.Off,
+				BorderSizePixel = 0
+			}, Frame)
+			Round(Track, 3)
+			local Fill = New("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0}, Track)
+			Round(Fill, 3)
+			local Hit = New("TextButton", {
+				Position = UDim2.new(0, 14, 0, 26),
+				Size = UDim2.new(1, -28, 0, 34),
+				BackgroundTransparency = 1,
+				Text = ""
+			}, Frame)
+			local Control = {Value = Default}
+			local function Apply(Value, Silent)
+				Value = math.clamp(math.floor(Value / Step + 0.5) * Step, Min, Max)
+				Control.Value = Value
+				Fill.Size = UDim2.fromScale((Value - Min) / (Max - Min), 1)
+				Label.Text = Name .. ": " .. tostring(Value)
+				if not Silent and Callback then
+					Callback(Value)
+				end
+			end
+			function Control.Get(Self)
+				return Self.Value
+			end
+			function Control.Set(Self, Value, Silent)
+				Apply(Value, Silent)
+			end
+			Apply(Default, true)
+			local Sliding = false
+			local function FromInput(Input)
+				local Width = math.max(1, Track.AbsoluteSize.X)
+				Apply(Min + (Max - Min) * math.clamp((Input.Position.X - Track.AbsolutePosition.X) / Width, 0, 1))
+			end
+			Hook(Hit.InputBegan, function(Input)
+				if IsPress(Input) then
+					Sliding = true
+					FromInput(Input)
+				end
+			end)
+			Hook(UserInputService.InputChanged, function(Input)
+				if Sliding and IsMove(Input) then
+					FromInput(Input)
+				end
+			end)
+			Hook(UserInputService.InputEnded, function(Input)
+				if IsPress(Input) then
+					Sliding = false
+				end
+			end)
+			return Control
+		end
+
+		-- Dropdown (single or multi select)
+		local function Dropdown(Tab, Name, Config)
+			Tab.Order += 1
+			local Holder = New("Frame", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				LayoutOrder = Tab.Order
+			}, Tab.Page)
+			Round(Holder, 10)
+			New("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 4)}, Holder)
+			local Pad = New("UIPadding", {PaddingBottom = UDim.new(0, 0)}, Holder)
+			local Head = New("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, LayoutOrder = 1}, Holder)
+			RowLabel(Head, Name, 0.42)
+			local Pill = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -10, 0.5, 0),
+				Size = UDim2.new(0.58, -14, 0, 34),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = ""
+			}, Head)
+			Round(Pill, 8)
+			local PillText = New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(1, -36, 1, 0),
+				Text = Config.Placeholder or Name,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd
+			}, Pill)
+			local Sign = New("TextLabel", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -8, 0.5, 0),
+				Size = UDim2.fromOffset(18, 18),
+				BackgroundTransparency = 1,
+				Text = "+",
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 16
+			}, Pill)
+			local List = New("ScrollingFrame", {
+				Size = UDim2.new(1, -16, 0, 0),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ScrollBarThickness = 3,
+				CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				Visible = false,
+				LayoutOrder = 2
+			}, Holder)
+			New("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, List)
+
+			local Control = {Items = {}}
+			local Entries = {}
+			local function Summary()
+				if Config.Multi then
+					local Names, Count = {}, 0
+					for Index, Item in Control.Items do
+						if Config.Set[Item.Id] then
+							Count += 1
+							if Count <= 2 then
+								table.insert(Names, Item.Label)
+							end
+						end
+					end
+					if Count == 0 then
+						return Config.Placeholder or Name
+					end
+					if Count <= 2 then
+						return table.concat(Names, ", ")
+					end
+					return Count .. " selected"
+				end
+				return Control.CurrentLabel or Config.Placeholder or Name
+			end
+			local function Refresh()
+				for Id, Entry in Entries do
+					local On
+					if Config.Multi then
+						On = Config.Set[Id] == true
+					else
+						On = Control.Current == Id
+					end
+					Entry.Box.BackgroundColor3 = On and Theme.Accent or Theme.Off
+				end
+				PillText.Text = Summary()
+			end
+			local Open = false
+			local function SetOpen(Value)
+				Open = Value
+				List.Visible = Value
+				Sign.Text = Value and "-" or "+"
+				Pad.PaddingBottom = UDim.new(0, Value and 8 or 0)
+			end
+			local function Rebuild()
+				for Index, Child in List:GetChildren() do
+					if not Child:IsA("UIListLayout") then
+						Child:Destroy()
+					end
+				end
+				table.clear(Entries)
+				local Order = 0
+				local Height = 4
+				if #Control.Items == 0 then
+					Order += 1
+					New("TextLabel", {
+						Size = UDim2.new(1, -6, 0, 30),
+						BackgroundTransparency = 1,
+						Text = "Nothing to show yet. Waiting for the game to load.",
+						TextColor3 = Theme.Muted,
+						Font = Enum.Font.Gotham,
+						TextSize = 12,
+						TextWrapped = true,
+						LayoutOrder = Order
+					}, List)
+					Height += 34
+				end
+				if Config.Multi and #Control.Items > 0 then
+					Order += 1
+					local Tools = New("Frame", {Size = UDim2.new(1, -6, 0, 30), BackgroundTransparency = 1, LayoutOrder = Order}, List)
+					local All = New("TextButton", {
+						Size = UDim2.new(0.5, -3, 1, 0),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = "Select all",
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.GothamMedium,
+						TextSize = 12
+					}, Tools)
+					Round(All, 6)
+					local None = New("TextButton", {
+						Position = UDim2.new(0.5, 3, 0, 0),
+						Size = UDim2.new(0.5, -3, 1, 0),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = "Clear",
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.GothamMedium,
+						TextSize = 12
+					}, Tools)
+					Round(None, 6)
+					All.Activated:Connect(function()
+						for Index, Item in Control.Items do
+							Config.Set[Item.Id] = true
+							if Config.OnChange then
+								Config.OnChange(Item.Id, true)
+							end
+						end
+						Refresh()
+					end)
+					None.Activated:Connect(function()
+						for Index, Item in Control.Items do
+							Config.Set[Item.Id] = nil
+							if Config.OnChange then
+								Config.OnChange(Item.Id, false)
+							end
+						end
+						Refresh()
+					end)
+					Height += 34
+				end
+				local LastGroup
+				for Index, Item in Control.Items do
+					if Item.Group ~= nil and Item.Group ~= LastGroup then
+						LastGroup = Item.Group
+						Order += 1
+						New("TextLabel", {
+							Size = UDim2.new(1, -6, 0, 20),
+							BackgroundTransparency = 1,
+							Text = tostring(Item.Group),
+							TextColor3 = Theme.Muted,
+							Font = Enum.Font.GothamBold,
+							TextSize = 11,
+							TextXAlignment = Enum.TextXAlignment.Left,
+							LayoutOrder = Order
+						}, List)
+						Height += 24
+					end
+					Order += 1
+					local Entry = New("TextButton", {
+						Size = UDim2.new(1, -6, 0, 30),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = Item.Label,
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.Gotham,
+						TextSize = 13,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+						LayoutOrder = Order
+					}, List)
+					Round(Entry, 6)
+					New("UIPadding", {PaddingLeft = UDim.new(0, 34)}, Entry)
+					local Box = New("Frame", {
+						Position = UDim2.new(0, -26, 0.5, -7),
+						Size = UDim2.fromOffset(14, 14),
+						BackgroundColor3 = Theme.Off,
+						BorderSizePixel = 0
+					}, Entry)
+					Round(Box, 4)
+					Entries[Item.Id] = {Box = Box}
+					Entry.Activated:Connect(function()
+						if Config.Multi then
+							local On = Config.Set[Item.Id] ~= true
+							Config.Set[Item.Id] = On or nil
+							if Config.OnChange then
+								Config.OnChange(Item.Id, On)
+							end
+						else
+							Control.Current = Item.Id
+							Control.CurrentLabel = Item.Label
+							SetOpen(false)
+							if Config.OnSelect then
+								Config.OnSelect(Item.Id, Item.Label)
+							end
+						end
+						Refresh()
+					end)
+					Height += 34
+				end
+				List.Size = UDim2.new(1, -16, 0, math.min(Height, 210))
+				Refresh()
+			end
+			function Control.SetItems(Self, Items)
+				Self.Items = Items
+				if Self.Current then
+					Self.CurrentLabel = nil
+					for Index, Item in Items do
+						if Item.Id == Self.Current then
+							Self.CurrentLabel = Item.Label
+						end
+					end
+				end
+				Rebuild()
+			end
+			function Control.SetCurrent(Self, Id)
+				Self.Current = Id
+				Self.CurrentLabel = nil
+				for Index, Item in Self.Items do
+					if Item.Id == Id then
+						Self.CurrentLabel = Item.Label
+					end
+				end
+				Refresh()
+			end
+			if not Config.Multi and Config.Current then
+				Control.Current = Config.Current
+				Control.CurrentLabel = Config.CurrentLabel
+			end
+			Hook(Pill.Activated, function()
+				SetOpen(not Open)
+			end)
+			Rebuild()
+			return Control
+		end
+
+		-- Tabs
+		local Home = AddTab("Home")
+		local Combat = AddTab("Combat")
+		local Farm = AddTab("Auto Farm")
+		local Quest = AddTab("Auto Quest")
+		local Travel = AddTab("Movement/TP")
+		local Settings = AddTab("Settings")
+
+		-- Home
+		Button(Home, "Claim all codes", function()
 			if Suite.Dead or Suite.ClaimingCodes then
 				return
 			end
 			local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
 			local Remote = Remotes and Remotes:FindFirstChild("Code")
 			if not Suite.Native.Codes or not Remote or not Remote:IsA("RemoteFunction") then
-				Library:NotifyError("Codes", "Code data or redemption is unavailable.", 6)
+				Suite:Notify("Codes", "Code data or redemption is unavailable.", 6, "error")
 				return
 			end
 			local Codes = {}
@@ -1537,16 +2200,16 @@ table.insert(Library.InternalConnections, Library.GlobalToggleConnection);]], 1)
 								Message ..= "\nStopped: the server is still limiting requests."
 								break
 							end
-							Library:NotifyWarn("Codes", Message .. "\nRetrying in " .. 5 * Retries .. " seconds...", 6)
+							Suite:Notify("Codes", Message .. "\nRetrying in " .. 5 * Retries .. " seconds...", 6, "warn")
 							task.wait(5 * Retries)
 							continue
 						end
 						if Result.ok ~= true then
-							Library:NotifyWarn("Codes", Message, 6)
+							Suite:Notify("Codes", Message, 6, "warn")
 						end
 					else
 						Message = Code .. ": could not reach the server."
-						Library:NotifyError("Codes", Message, 6)
+						Suite:Notify("Codes", Message, 6, "error")
 					end
 					Retries = 0
 					Index += 1
@@ -1556,210 +2219,161 @@ table.insert(Library.InternalConnections, Library.GlobalToggleConnection);]], 1)
 				end
 				Suite.ClaimingCodes = false
 				if not Suite.Dead then
-					Library:Notify("Codes", "Claimed " .. Claimed .. "/" .. #Codes .. ".\n" .. (Index <= #Codes and Message or "Finished checking codes."), 6, {level = Claimed < #Codes and "warn" or "success"})
+					Suite:Notify("Codes", "Claimed " .. Claimed .. "/" .. #Codes .. ".\n" .. (Index <= #Codes and Message or "Finished checking codes."), 6, Claimed < #Codes and "warn" or "success")
 				end
 			end)
-		end)
+		end, "Claim")
+		Note(Home, "Auto Farm kills the mobs you select. Auto Quest follows the quest line. They are separate, and only one can run at a time.", 62)
+		Note(Home, "Right Shift, the CLOVER button or the - button hides this menu. The FARM button turns the current farm on and off.", 62)
 
-		Main:Section("Farm")
-		Controls.Farm = Main:Toggle("Quest autofarm", {flag = "Farm", default = Suite.Flags.Farm}, function(Value)
-			Suite:Set("Farm", Value)
-		end)
-		Controls.Mode = Main:Dropdown("Farm mode", {flag = "Mode", list = {"Mobs", "World Boss", "Selected"}}, function(Value)
-			Suite.Mode = Value
-			Suite.Target = nil
-			Suite.PendingQuest = nil
-			Suite:StopFollowing()
-		end)
-		Controls.Mode:Set(Suite.Mode, false)
-		Controls.Aura = Main:Toggle("Kill aura", {flag = "Aura", default = Suite.Flags.Aura}, function(Value)
+		-- Combat
+		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
 			Suite:Set("Aura", Value)
 		end)
-		Controls.Bosses = Main:Toggle("Include boss quests", {flag = "Bosses", default = Suite.Flags.Bosses}, function(Value)
-			Suite:Set("Bosses", Value)
-		end)
-		Controls.Depth = Main:Slider("Farm depth", {flag = "Depth", min = 1, max = 50, default = Suite.Depth, precise = true, decimals = 1, step = 0.5}, function(Value)
+		Controls.Slot = Dropdown(Combat, "Attack slot", {
+			Placeholder = "Attack slot",
+			Current = Suite.Slot,
+			CurrentLabel = Suite.Slot,
+			OnSelect = function(Id)
+				Suite.Slot = Id
+				Suite.NextEquip = 0
+			end
+		})
+		Controls.Slot:SetItems({{Id = "Auto", Label = "Auto"}, {Id = "Melee", Label = "Melee"}, {Id = "Sword", Label = "Sword"}, {Id = "Grimoire", Label = "Grimoire"}})
+		Controls.Depth = Slider(Combat, "Farm depth", 1, 50, Suite.Depth, 0.5, function(Value)
 			Suite:SetDepth(Value)
 		end)
-		Controls.Slot = Main:Dropdown("Attack slot", {flag = "Slot", list = {"Auto", "Melee", "Sword", "Grimoire"}}, function(Value)
-			Suite.Slot = Value
-			Suite.NextEquip = 0
-		end)
-		Controls.Slot:Set(Suite.Slot, false)
-		Main:Label("Right Shift / Ctrl or CLOVER to hide.", {textSize = 11})
 
-		local Settings = Window:Tab("Settings")
-		Controls.Unload = Settings:Button("Unload", function()
-			Suite:Destroy()
+		-- Auto Farm (mobs and world bosses you pick)
+		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
+			Suite:Activate("Mobs", Value)
 		end)
-		Controls.InterfaceKey = Settings:Bind("UI shortcut", {flag = "InterfaceKey", default = Enum.KeyCode.RightShift, kbonly = true, mode = "press"}, function(Input, Previous, Action)
-			if Action == "press" and Input.KeyCode ~= Enum.KeyCode.RightControl then
-				Library.NativeToggleInput({KeyCode = Enum.KeyCode.RightControl}, false)
+		Controls.MobList = Dropdown(Farm, "Select Mob", {Multi = true, Set = Suite.SelectedMobs, Placeholder = "Select Mob", OnChange = function()
+			Suite.Target = nil
+		end})
+		Suite.Switches.Bosses = Toggle(Farm, "Auto World Boss", Suite.Flags.Farm and Suite.Mode == "Bosses", function(Value)
+			Suite:Activate("Bosses", Value)
+		end)
+		Controls.BossList = Dropdown(Farm, "Select World Boss", {Multi = true, Set = Suite.SelectedBosses, Placeholder = "Select World Boss", OnChange = function()
+			Suite.Target = nil
+		end})
+		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. Targets in other kingdoms are skipped.", 74)
+
+		-- Auto Quest
+		Suite.Switches.Quest = Toggle(Quest, "Auto Quest", Suite.Flags.Farm and Suite.Mode == "Quest", function(Value)
+			Suite:Activate("Quest", Value)
+		end)
+		Controls.Bosses = Toggle(Quest, "Include boss quests", Suite.Flags.Bosses, function(Value)
+			Suite:Set("Bosses", Value)
+		end)
+		Note(Quest, "Takes the highest quest you can do in this kingdom, accepts it from the quest giver, and kills what it asks for.", 56)
+
+		-- Movement / TP
+		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
+			Placeholder = "Choose a mob or boss",
+			OnSelect = function(Id)
+				Suite.TeleportChoice = Id
 			end
-		end)
-
-		local Launcher = Library:Create("TextButton", {
-			Name = "Launcher",
-			Parent = Suite.Interface,
-			Text = "CLOVER",
-			Size = UDim2.fromOffset(80, 44),
-			Position = UDim2.new(1, -12, 0, 12),
-			AnchorPoint = Vector2.new(1, 0),
-			BackgroundColor3 = Library.Options.btncolor,
-			TextColor3 = Library.Options.textcolor,
-			Font = Library.Options.font,
-			TextSize = Library.Options.fontsize
 		})
-		table.insert(Suite.Connections, Launcher.Activated:Connect(function()
-			Library.NativeToggleInput({KeyCode = Enum.KeyCode.RightControl}, false)
-		end))
-		pcall(function()
-			local Label = Instance.new("TextLabel")
-			Label.Name = "StatusLabel"
-			Label.Size = UDim2.fromOffset(300, 78)
-			Label.Position = UDim2.new(1, -12, 0, 104)
-			Label.AnchorPoint = Vector2.new(1, 0)
-			Label.BackgroundColor3 = Color3.new(0, 0, 0)
-			Label.BackgroundTransparency = 0.35
-			Label.BorderSizePixel = 0
-			Label.TextColor3 = Color3.new(1, 1, 1)
-			Label.Font = Enum.Font.Gotham
-			Label.TextSize = 12
-			Label.TextWrapped = true
-			Label.TextXAlignment = Enum.TextXAlignment.Left
-			Label.TextYAlignment = Enum.TextYAlignment.Top
-			Label.Text = ""
-			Label.Visible = false
-			Label.Parent = Suite.Interface
-			Suite.StatusLabel = Label
-		end)
-		pcall(function()
-			local Button = Instance.new("TextButton")
-			Button.Name = "FarmSwitch"
-			Button.Size = UDim2.fromOffset(80, 36)
-			Button.Position = UDim2.new(1, -12, 0, 62)
-			Button.AnchorPoint = Vector2.new(1, 0)
-			Button.BorderSizePixel = 0
-			Button.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
-			Button.TextColor3 = Color3.new(1, 1, 1)
-			Button.Font = Library.Options.font
-			Button.TextSize = 13
-			Button.Text = "FARM: OFF"
-			Button.Parent = Suite.Interface
-			Suite.FarmButton = Button
-			table.insert(Suite.Connections, Button.Activated:Connect(function()
-				Suite:Set("Farm", not Suite.Flags.Farm)
-			end))
-		end)
-		table.insert(Suite.Connections, Suite.Interface:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-			if Library.Toggled then
-				Window:Center()
-			end
-		end))
-		table.insert(Suite.Connections, Window.container:GetPropertyChangedSignal("Size"):Connect(function()
-			if Library.Toggled then
-				Window:Center()
-			end
-		end))
+		Button(Travel, "Teleport to chosen target", function()
+			Suite:TeleportTarget(Suite.TeleportChoice)
+		end, "Go")
+		Button(Travel, "Teleport to nearest selected mob", function()
+			Suite:TeleportNearest(Suite.SelectedMobs, "mobs")
+		end, "Go")
+		Button(Travel, "Teleport to nearest selected boss", function()
+			Suite:TeleportNearest(Suite.SelectedBosses, "bosses")
+		end, "Go")
+		Note(Travel, "Turn the farm off first. While it is running it moves your character itself.", 44)
 
-		local Touch, Drag, Start, Origin, DragWindow
-		local Track = Controls.Depth.Root:FindFirstChild("Container", true)
-		local function Slide(Input)
-			local Width = math.max(1, Track.AbsoluteSize.X - 42)
-			Controls.Depth:Set(1 + 49 * math.clamp((Input.Position.X - Track.AbsolutePosition.X - 42) / Width, 0, 1))
-		end
-		table.insert(Suite.Connections, Controls.Depth.Root.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.Touch then
-				Touch = Input
-				Slide(Input)
-			end
-		end))
-		table.insert(Suite.Connections, Window.object.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.Touch then
-				Drag = Input
-				DragWindow = Window
-				Start = Input.Position
-				Origin = Window.object.Position
-			end
-		end))
-		table.insert(Suite.Connections, UserInputService.InputChanged:Connect(function(Input)
-			if Input == Touch then
-				Slide(Input)
-			elseif Input == Drag then
-				local Offset = Input.Position - Start
-				DragWindow:SetPosition(Origin.X.Offset + Offset.X, Origin.Y.Offset + Offset.Y)
-			end
-		end))
-		table.insert(Suite.Connections, UserInputService.InputEnded:Connect(function(Input)
-			if Input == Touch then
-				Touch = nil
-			end
-			if Input == Drag then
-				Drag = nil
-			end
-		end))
-		table.insert(Suite.Connections, UserInputService.WindowFocusReleased:Connect(function()
-			Touch = nil
-			Drag = nil
-		end))
+		-- Settings
+		Controls.Overlay = Toggle(Settings, "Show status box", Suite.OverlayEnabled, function(Value)
+			Suite.OverlayEnabled = Value
+		end)
+		Button(Settings, "Unload script", function()
+			Suite:Destroy()
+		end, "Unload")
 
-		Controls.UISettings = Settings:Button("UI settings", function()
-			if Suite.UISettings then
-				local Object = Suite.UISettings.Window.object
-				Object.Visible = not Object.Visible
+		-- Floating buttons and status box
+		local Launcher = New("TextButton", {
+			Name = "Launcher",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 12),
+			Size = UDim2.fromOffset(80, 34),
+			BackgroundColor3 = Theme.Bar,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "CLOVER",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 13
+		}, Gui)
+		Round(Launcher, 8)
+		New("UIStroke", {Color = Color3.fromRGB(60, 60, 66), Thickness = 1}, Launcher)
+		Hook(Launcher.Activated, function()
+			SetVisible(not Window.Visible)
+		end)
+		local FarmButton = New("TextButton", {
+			Name = "FarmSwitch",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 52),
+			Size = UDim2.fromOffset(80, 34),
+			BackgroundColor3 = Color3.fromRGB(150, 45, 45),
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "FARM: OFF",
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.GothamBold,
+			TextSize = 12
+		}, Gui)
+		Round(FarmButton, 8)
+		Suite.FarmButton = FarmButton
+		Hook(FarmButton.Activated, function()
+			Suite:Activate(Suite.Mode, not Suite.Flags.Farm)
+		end)
+		local StatusLabel = New("TextLabel", {
+			Name = "StatusLabel",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 92),
+			Size = UDim2.fromOffset(300, 84),
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+			Text = "",
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Visible = false
+		}, Gui)
+		Round(StatusLabel, 6)
+		Suite.StatusLabel = StatusLabel
+
+		Hook(UserInputService.InputBegan, function(Input, Processed)
+			if Processed or UserInputService:GetFocusedTextBox() then
 				return
 			end
-			Suite.UISettings = Library:SettingsWindows({
-				title = "UI settings",
-				windowOptions = WindowOptions,
-				scriptFolder = "CloverAdventure",
-				presets = {extension = ".json", clearOnLoad = true, separateByPlace = true}
-			})
-			local SettingsWindow = Suite.UISettings.Window
-			local Body = SettingsWindow.container
-			local Scroll = Library:Create("ScrollingFrame", {
-				Name = "SettingsScroll",
-				Parent = SettingsWindow.object,
-				Position = UDim2.new(0, 0, 1, 0),
-				BackgroundTransparency = 1,
-				BorderSizePixel = 0,
-				ScrollBarThickness = 4,
-				AutomaticCanvasSize = Enum.AutomaticSize.Y,
-				CanvasSize = UDim2.new()
-			})
-			Body.Parent = Scroll
-			Body.Position = UDim2.new()
-			local function FitSettings()
-				Scroll.Size = UDim2.new(1, 0, 0, math.min(Body.Size.Y.Offset, math.max(80, Suite.Interface.AbsoluteSize.Y - 80)))
+			if Input.KeyCode == Enum.KeyCode.RightShift or Input.KeyCode == Enum.KeyCode.RightControl then
+				SetVisible(not Window.Visible)
 			end
-			table.insert(Suite.Connections, Body:GetPropertyChangedSignal("Size"):Connect(FitSettings))
-			table.insert(Suite.Connections, Suite.Interface:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-				FitSettings()
-				SettingsWindow:SetPosition(0, 0)
-			end))
-			table.insert(Suite.Connections, SettingsWindow.object.InputBegan:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.Touch then
-					Drag = Input
-					DragWindow = SettingsWindow
-					Start = Input.Position
-					Origin = SettingsWindow.object.Position
-				end
-			end))
-			SettingsWindow:Button("Close settings", function()
-				SettingsWindow.object.Visible = false
-			end)
-			SettingsWindow:SetPosition(0, 0)
-			SettingsWindow:BringToFront()
-			FitSettings()
 		end)
-		Window:Center()
+
+		Select(Farm)
 		if Preferences and Preferences.Visible == false then
-			Library.NativeToggleInput({KeyCode = Enum.KeyCode.RightControl}, false)
+			SetVisible(false)
+		end
+		if Preferences and Preferences.Flags and Preferences.Flags.Farm then
+			Suite:Activate(Suite.Mode, true)
 		end
 	end)
+	if Suite.Dead then
+		return Suite
+	end
 	if not Ready then
 		Suite:Destroy()
-		error("Wally Modified setup failed: " .. tostring(Failure), 0)
+		error("Clover UI setup failed: " .. tostring(Failure), 0)
 	end
 end
 
