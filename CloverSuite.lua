@@ -14,24 +14,30 @@ local Preferences = Previous and {
 	Mode = Previous.Mode,
 	SelectedMobs = type(Previous.SelectedMobs) == "table" and table.clone(Previous.SelectedMobs) or nil,
 	SelectedBosses = type(Previous.SelectedBosses) == "table" and table.clone(Previous.SelectedBosses) or nil,
+	SelectedRush = type(Previous.SelectedRush) == "table" and table.clone(Previous.SelectedRush) or nil,
 	Visible = Previous.WindowVisible,
 	Overlay = Previous.OverlayEnabled,
 	Depth = Previous.Depth or Previous.Height,
 	LastSeen = type(Previous.LastSeen) == "table" and table.clone(Previous.LastSeen) or nil,
 	SwitchDelay = Previous.SwitchDelay,
 	AttackDelay = Previous.AttackDelay,
-	SkillCooldown = Previous.SkillCooldown
+	SkillCooldown = Previous.SkillCooldown,
+	SkillInput = Previous.SkillInput,
+	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
 }
 if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.12",
+	Version = "2026-12-06.14",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
 	SelectedBosses = {},
+	SelectedRush = {},
+	WorldCache = {},
+	NextRushScan = 0,
 	EnemyInfo = {},
 	Switches = {},
 	Controls = {},
@@ -43,6 +49,10 @@ local Suite = {
 	SkillReady = {},
 	NextSkill = 0,
 	NextSmartSwitch = 0,
+	SkillInput = "Auto",
+	SkillButtons = {},
+	AutoButtons = {},
+	NextButtonScan = 0,
 	WindowVisible = true,
 	OverlayEnabled = true,
 	Depth = 5,
@@ -69,7 +79,7 @@ if Preferences then
 	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" then
 		Suite.Mode = Preferences.Mode
 	end
-	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}} do
+	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
 		if type(Pair[2]) == "table" then
 			for Id, On in Pair[2] do
 				if On == true then
@@ -93,6 +103,12 @@ if Preferences then
 	end
 	if type(Preferences.AttackDelay) == "number" and Preferences.AttackDelay == Preferences.AttackDelay then
 		Suite.AttackDelay = math.clamp(Preferences.AttackDelay, 0, 3)
+	end
+	if Preferences.SkillInput == "Auto" or Preferences.SkillInput == "Keyboard" or Preferences.SkillInput == "Mobile" or Preferences.SkillInput == "Tap" or Preferences.SkillInput == "Signal" then
+		Suite.SkillInput = Preferences.SkillInput
+	end
+	if type(Preferences.SkillButtons) == "table" then
+		Suite.SkillButtons = Preferences.SkillButtons
 	end
 	if type(Preferences.SkillCooldown) == "number" and Preferences.SkillCooldown == Preferences.SkillCooldown then
 		Suite.SkillCooldown = math.clamp(Preferences.SkillCooldown, 1, 30)
@@ -138,6 +154,99 @@ local function SendKey(Down, Skill)
 	end
 	return Ok
 end
+
+-- Mobile helpers ------------------------------------------------------------
+local function WithIdentity(Callback)
+	local Previous = getthreadidentity and getthreadidentity() or nil
+	if setthreadidentity then
+		pcall(setthreadidentity, 8)
+	end
+	local Ok, Result = pcall(Callback)
+	if setthreadidentity and Previous then
+		pcall(setthreadidentity, Previous)
+	end
+	return Ok and Result ~= false
+end
+
+-- Taps a raw screen position with a simulated touch (falls back to a mouse click).
+local TouchCounter = 700
+local function TapRaw(X, Y)
+	TouchCounter += 1
+	local Id = TouchCounter
+	local Down = WithIdentity(function()
+		VirtualInputManager:SendTouchEvent(Id, 0, X, Y)
+	end)
+	if Down then
+		task.delay(0.06, WithIdentity, function()
+			VirtualInputManager:SendTouchEvent(Id, 2, X, Y)
+		end)
+		return true
+	end
+	Down = WithIdentity(function()
+		VirtualInputManager:SendMouseButtonEvent(X, Y, 0, true, game, 0)
+	end)
+	if Down then
+		task.delay(0.06, WithIdentity, function()
+			VirtualInputManager:SendMouseButtonEvent(X, Y, 0, false, game, 0)
+		end)
+	end
+	return Down
+end
+
+-- Fires a GUI button's own click handlers (only if it has some).
+local function FireButton(Object)
+	if type(getconnections) ~= "function" or type(firesignal) ~= "function" then
+		return false
+	end
+	for Index, Name in {"Activated", "MouseButton1Click", "MouseButton1Down"} do
+		local Ok, Connections = pcall(getconnections, Object[Name])
+		if Ok and type(Connections) == "table" and #Connections > 0 then
+			local Fired = pcall(firesignal, Object[Name])
+			if Name == "MouseButton1Down" then
+				pcall(firesignal, Object.MouseButton1Up)
+			end
+			return Fired
+		end
+	end
+	return false
+end
+
+local function EffectivelyVisible(Object)
+	if not Object or not Object.Parent then
+		return false
+	end
+	local Current = Object
+	while Current and Current:IsA("GuiObject") do
+		if not Current.Visible then
+			return false
+		end
+		Current = Current.Parent
+	end
+	if Current and Current:IsA("LayerCollector") and not Current.Enabled then
+		return false
+	end
+	return Object.AbsoluteSize.X > 0 and Object.AbsoluteSize.Y > 0
+end
+
+-- Centre of a GUI object in raw screen pixels (what touch injection expects).
+local function RawCenter(Object)
+	local Center = Object.AbsolutePosition + Object.AbsoluteSize / 2
+	local Inset = Vector2.zero
+	local Screen = Object:FindFirstAncestorWhichIsA("ScreenGui")
+	local Ignore = false
+	if Screen then
+		local Ok, Value = pcall(function()
+			return Screen.IgnoreGuiInset
+		end)
+		Ignore = Ok and Value == true
+	end
+	if not Ignore then
+		Inset = GuiService:GetGuiInset()
+	end
+	return Center.X + Inset.X, Center.Y + Inset.Y
+end
+
+local SkillButtonsFile = "CloverAdventure/skillbuttons.json"
 
 local function PredictionVelocity(Target, Profile)
 	local Velocity = Target.Root.AssemblyLinearVelocity
@@ -559,7 +668,7 @@ function Suite.TrackEnemy(Self, Model)
 	if not Model:IsA("Model") or Self.Enemies[Model] then
 		return
 	end
-	local Record = {Model = Model, Connections = {}}
+	local Record = {Model = Model, Home = Model.Parent, Connections = {}}
 	Self.Enemies[Model] = Record
 	local function Refresh()
 		Record.Id = Model:GetAttribute("EnemyId")
@@ -571,7 +680,7 @@ function Suite.TrackEnemy(Self, Model)
 	table.insert(Record.Connections, Model.ChildRemoved:Connect(Refresh))
 	table.insert(Record.Connections, Model:GetAttributeChangedSignal("EnemyId"):Connect(Refresh))
 	table.insert(Record.Connections, Model.AncestryChanged:Connect(function()
-		if Model.Parent ~= Self.EnemyFolder then
+		if Model.Parent ~= Record.Home then
 			for Index, Connection in Record.Connections do
 				Connection:Disconnect()
 			end
@@ -616,7 +725,7 @@ function Suite.TrackWorld(Self)
 end
 
 function Suite.ValidEnemy(Self, Record, EnemyId)
-	if not Record or not Record.Root or not Record.Humanoid or Record.Model.Parent ~= Self.EnemyFolder then
+	if not Record or not Record.Root or not Record.Humanoid or Record.Model.Parent ~= Record.Home then
 		return false
 	end
 	if not Record.Root:IsA("BasePart") or Record.Humanoid.Health <= 0 or type(Record.Id) ~= "string" then
@@ -790,15 +899,312 @@ function Suite.SlotAvailable(Self, Profile, Slot)
 	return Slot == "Melee"
 end
 
--- How many of Z/X/C/V/G/F are (estimated) ready on a weapon slot.
+-- Which input method skills use: "Keyboard", or "Mobile" / "Tap" / "Signal" (on-screen buttons).
+function Suite.InputMode(Self)
+	local Choice = Self.SkillInput
+	if Choice == "Auto" or Choice == nil then
+		return (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and "Mobile" or "Keyboard"
+	end
+	return Choice
+end
+
+-- Finds visible buttons whose name or text is the skill key (Z, "SkillZ", "Z_Skill" ...).
+function Suite.ScanSkillButtons(Self)
+	if os.clock() < (Self.NextButtonScan or 0) then
+		return
+	end
+	Self.NextButtonScan = os.clock() + 3
+	local Found = {}
+	local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+	if PlayerGui then
+		for Index, Object in PlayerGui:GetDescendants() do
+			if Object:IsA("GuiButton") then
+				local Labels = {Object.Name}
+				if Object:IsA("TextButton") then
+					table.insert(Labels, Object.Text)
+				end
+				local Child = Object:FindFirstChildWhichIsA("TextLabel", true)
+				if Child then
+					table.insert(Labels, Child.Text)
+				end
+				for Position, Label in Labels do
+					local Clean = string.upper((string.gsub(tostring(Label), "^%s*(.-)%s*$", "%1")))
+					for Order, Skill in SkillKeys do
+						local Key = Skill.Name
+						if not Found[Key] and (Clean == Key or string.match(Clean, "^SKILL[ _%-]*" .. Key .. "$") or string.match(Clean, "^" .. Key .. "[ _%-]*SKILL$") or string.match(Clean, "^ABILITY[ _%-]*" .. Key .. "$")) and EffectivelyVisible(Object) then
+							Found[Key] = Object
+						end
+					end
+				end
+			end
+		end
+	end
+	Self.AutoButtons = Found
+end
+
+function Suite.ResolveDescriptor(Self, Descriptor)
+	local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+	if not PlayerGui or type(Descriptor.Path) ~= "table" or #Descriptor.Path == 0 then
+		return nil
+	end
+	local Object = PlayerGui
+	for Index, Name in Descriptor.Path do
+		Object = Object and Object:FindFirstChild(Name)
+	end
+	if Object and Object:IsA("GuiButton") and EffectivelyVisible(Object) then
+		return Object
+	end
+	return nil
+end
+
+-- Where to press a skill on screen: a learned button, or an auto-detected one.
+function Suite.SkillTarget(Self, Key, Slot)
+	local Map = Self.SkillButtons[Slot] or Self.SkillButtons["*"]
+	local Descriptor = Map and Map[Key]
+	if Descriptor then
+		local Object = Self:ResolveDescriptor(Descriptor)
+		if Object then
+			local X, Y = RawCenter(Object)
+			return {Object = Object, X = X, Y = Y}
+		end
+		local Camera = workspace.CurrentCamera
+		if Camera and type(Descriptor.FX) == "number" and type(Descriptor.FY) == "number" then
+			return {X = Descriptor.FX * Camera.ViewportSize.X, Y = Descriptor.FY * Camera.ViewportSize.Y}
+		end
+		return nil
+	end
+	Self:ScanSkillButtons()
+	local Object = Self.AutoButtons[Key]
+	if Object and EffectivelyVisible(Object) then
+		local X, Y = RawCenter(Object)
+		return {Object = Object, X = X, Y = Y}
+	end
+	return nil
+end
+
+function Suite.SkillUsable(Self, Key, Slot)
+	if Self:InputMode() == "Keyboard" then
+		return true
+	end
+	local Map = Self.SkillButtons[Slot] or Self.SkillButtons["*"]
+	if Map and Map[Key] then
+		return true
+	end
+	if Slot == Self.Native.State.slot then
+		return Self:SkillTarget(Key, Slot) ~= nil
+	end
+	return false
+end
+
+function Suite.PressMobile(Self, Key, Slot, Mode)
+	local Target = Self:SkillTarget(Key, Slot)
+	if not Target then
+		return false
+	end
+	if Target.Object and Mode ~= "Tap" and FireButton(Target.Object) then
+		return true
+	end
+	if Mode == "Signal" then
+		return false
+	end
+	return TapRaw(Target.X, Target.Y)
+end
+
+-- Learn mode: the player taps their on-screen skill buttons in the order Z X C V G F.
+function Suite.SaveSkillButtons(Self)
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, {Version = 1, Buttons = Self.SkillButtons})
+		if Ok then
+			pcall(writefile, SkillButtonsFile, Text)
+		end
+	else
+		Environment.CloverSkillButtons = Self.SkillButtons
+	end
+end
+
+function Suite.LoadSkillButtons(Self)
+	if next(Self.SkillButtons) ~= nil then
+		return
+	end
+	local Data
+	if Self:ConfigPrepare() then
+		local Ok, Exists = pcall(function()
+			return isfile(SkillButtonsFile)
+		end)
+		if Ok and Exists then
+			local Read, Text = pcall(readfile, SkillButtonsFile)
+			if Read then
+				local Done, Decoded = pcall(HttpService.JSONDecode, HttpService, Text)
+				if Done and type(Decoded) == "table" then
+					Data = Decoded.Buttons
+				end
+			end
+		end
+	else
+		Data = Environment.CloverSkillButtons
+	end
+	if type(Data) ~= "table" then
+		return
+	end
+	for Slot, Map in Data do
+		if type(Slot) == "string" and type(Map) == "table" then
+			local Clean = {}
+			for Key, Descriptor in Map do
+				if type(Key) == "string" and type(Descriptor) == "table" and type(Descriptor.FX) == "number" and type(Descriptor.FY) == "number" then
+					Clean[Key] = Descriptor
+				end
+			end
+			Self.SkillButtons[Slot] = Clean
+		end
+	end
+end
+
+function Suite.ForgetSkillButtons(Self)
+	table.clear(Self.SkillButtons)
+	Self.AutoButtons = {}
+	Self.NextButtonScan = 0
+	Self:SaveSkillButtons()
+	Self:Notify("Skill buttons", "Forgot all learned skill buttons.", 5, "success")
+end
+
+function Suite.StopLearn(Self, Message, Level)
+	local Learning = Self.Learning
+	if not Learning then
+		return
+	end
+	Self.Learning = nil
+	if Learning.Connection then
+		Learning.Connection:Disconnect()
+	end
+	if Self.SetWindowVisible and not Self.Dead then
+		Self.SetWindowVisible(true)
+	end
+	if Message then
+		Self:Notify("Skill buttons", Message, 6, Level or "success")
+	end
+end
+
+function Suite.FinishLearn(Self)
+	local Learning = Self.Learning
+	if not Learning then
+		return
+	end
+	if Learning.Count > 0 then
+		Self.SkillButtons[Learning.Slot] = Learning.Map
+		Self.SkillButtons["*"] = Learning.Map
+		Self:SaveSkillButtons()
+		Self:StopLearn(string.format("Learned %d skill button(s) for %s. Repeat for your other weapons if their buttons are in different places.", Learning.Count, Learning.Slot), "success")
+	else
+		Self:StopLearn("No taps detected, learning cancelled.", "warn")
+	end
+end
+
+function Suite.LearnPrompt(Self)
+	local Learning = Self.Learning
+	local Skill = SkillKeys[Learning.Index]
+	Self:Notify("Skill buttons", string.format("Tap your on-screen button for skill %s (weapon: %s). Stop tapping for 8 seconds to finish early.", Skill.Name, Learning.Slot), 7, "warn")
+end
+
+function Suite.StartLearn(Self)
+	if Self.Learning then
+		Self:StopLearn("Learning cancelled.", "warn")
+		return
+	end
+	if not Self.NativeReady then
+		Self:Notify("Skill buttons", "The game systems are still loading.", 5, "warn")
+		return
+	end
+	local Slot = Self.Native.State.slot
+	if type(Slot) ~= "string" then
+		Slot = "*"
+	end
+	local Learning = {Index = 1, Count = 0, Slot = Slot, Last = os.clock(), Map = {}}
+	Self.Learning = Learning
+	Learning.Connection = UserInputService.InputBegan:Connect(function(Input)
+		Self:LearnTap(Input)
+	end)
+	table.insert(Self.Connections, Learning.Connection)
+	if Self.SetWindowVisible then
+		Self.SetWindowVisible(false)
+	end
+	Self:LearnPrompt()
+end
+
+function Suite.LearnTap(Self, Input)
+	local Learning = Self.Learning
+	if Self.Dead or not Learning then
+		return
+	end
+	if Input.UserInputType ~= Enum.UserInputType.Touch and Input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+		return
+	end
+	local Position = Input.Position
+	for Index, Ours in {Self.Launcher, Self.FarmButton} do
+		if Ours and Ours.Parent and Ours.Visible then
+			local Start, Size = Ours.AbsolutePosition, Ours.AbsoluteSize
+			if Position.X >= Start.X and Position.X <= Start.X + Size.X and Position.Y >= Start.Y and Position.Y <= Start.Y + Size.Y then
+				return
+			end
+		end
+	end
+	local Camera = workspace.CurrentCamera
+	local View = Camera and Camera.ViewportSize or Vector2.new(1, 1)
+	local Inset = GuiService:GetGuiInset()
+	local Descriptor = {
+		FX = (Position.X + Inset.X) / math.max(1, View.X),
+		FY = (Position.Y + Inset.Y) / math.max(1, View.Y)
+	}
+	local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+	if PlayerGui then
+		local Ok, List = pcall(PlayerGui.GetGuiObjectsAtPosition, PlayerGui, Position.X, Position.Y)
+		if Ok and type(List) == "table" then
+			for Index, Object in List do
+				if Object:IsA("GuiButton") then
+					local Path = {}
+					local Current = Object
+					while Current and Current ~= PlayerGui do
+						table.insert(Path, 1, Current.Name)
+						Current = Current.Parent
+					end
+					if Current == PlayerGui then
+						Descriptor.Path = Path
+					end
+					break
+				end
+			end
+		end
+	end
+	local Skill = SkillKeys[Learning.Index]
+	Learning.Map[Skill.Name] = Descriptor
+	Learning.Count += 1
+	Learning.Index += 1
+	Learning.Last = os.clock()
+	if Learning.Index > #SkillKeys then
+		Self:FinishLearn()
+	else
+		Self:LearnPrompt()
+	end
+end
+
+function Suite.LearnCheck(Self)
+	local Learning = Self.Learning
+	if not Learning then
+		return
+	end
+	local Idle = os.clock() - Learning.Last
+	if Learning.Count > 0 and Idle > 8 then
+		Self:FinishLearn()
+	elseif Learning.Count == 0 and Idle > 25 then
+		Self:FinishLearn()
+	end
+end
+
+-- How many of Z/X/C/V/G/F are (estimated) ready and pressable on a weapon slot.
 function Suite.ReadySkills(Self, Slot)
 	local Used = Self.SkillReady[Slot]
-	if not Used then
-		return #SkillKeys
-	end
 	local Now, Count = os.clock(), 0
 	for Index, Skill in SkillKeys do
-		if Now >= (Used[Skill.Name] or 0) then
+		if (not Used or Now >= (Used[Skill.Name] or 0)) and Self:SkillUsable(Skill.Name, Slot) then
 			Count += 1
 		end
 	end
@@ -833,7 +1239,7 @@ function Suite.SmartSlot(Self, Profile, Current)
 	return Choice
 end
 
--- Presses the next ready skill key. Returns true if a skill was used this tick.
+-- Presses the next ready skill (keyboard key or on-screen button). Returns true if one was used.
 function Suite.UseSkills(Self, Record, Root, Profile)
 	if not Self.Flags.Skills or not Record then
 		return false
@@ -852,53 +1258,159 @@ function Suite.UseSkills(Self, Record, Root, Profile)
 	if not Self:ValidEnemy(Record) or not Self:InReach(Record, Root, Profile) then
 		return false
 	end
+	local Mode = Self:InputMode()
 	local Used = Self.SkillReady[Slot]
 	if not Used then
 		Used = {}
 		Self.SkillReady[Slot] = Used
 	end
+	local AnyUsable = false
 	for Index, Skill in SkillKeys do
-		if Now >= (Used[Skill.Name] or 0) then
-			local Aim = Record.Root.Position + Vector3.new(0, 0.6, 0)
-			if Profile.Projectile and Self.Motion and Self.Motion.Target == Record and Self.Motion.Aim then
-				Aim = Self.Motion.Aim
+		if Self:SkillUsable(Skill.Name, Slot) then
+			AnyUsable = true
+			if Now >= (Used[Skill.Name] or 0) then
+				local Aim = Record.Root.Position + Vector3.new(0, 0.6, 0)
+				if Profile.Projectile and Self.Motion and Self.Motion.Target == Record and Self.Motion.Aim then
+					Aim = Self.Motion.Aim
+				end
+				Self.SkillAim = Aim
+				Self.SkillAimUntil = Now + 0.4
+				local Pressed = true
+				if Mode == "Keyboard" then
+					task.spawn(SendKey, true, Skill)
+					task.delay(0.06, SendKey, false, Skill)
+				else
+					Pressed = Self:PressMobile(Skill.Name, Slot, Mode)
+				end
+				if Pressed then
+					Used[Skill.Name] = Now + Self.SkillCooldown
+					Self.NextSkill = Now + 0.45
+					Self.CombatStatus = "Skill " .. Skill.Name .. " (" .. Slot .. ") on " .. Record.Model.Name
+					return true
+				end
+				Self.SkillAimUntil = 0
 			end
-			Self.SkillAim = Aim
-			Self.SkillAimUntil = Now + 0.4
-			Used[Skill.Name] = Now + Self.SkillCooldown
-			Self.NextSkill = Now + 0.45
-			Self.CombatStatus = "Skill " .. Skill.Name .. " (" .. Slot .. ") on " .. Record.Model.Name
-			task.spawn(SendKey, true, Skill)
-			task.delay(0.06, SendKey, false, Skill)
+		end
+	end
+	if not AnyUsable and os.clock() >= (Self.NextSkillHint or 0) then
+		Self.NextSkillHint = os.clock() + 20
+		Self:Notify("Skills", "No mobile skill buttons found. In the Combat tab press Learn mobile skill buttons, then tap each skill button.", 8, "warn")
+	end
+	return false
+end
+
+-- Boss Rush (dungeon bosses only) --------------------------------------------
+-- A boss counts as a dungeon boss when its model path or attributes mention "dungeon",
+-- or when it is NOT a map boss. Map bosses are the ones that have a quest, a spawn zone or a
+-- timed spawn spot in the game data. If you pick bosses in the Boss Rush tab, only those count.
+function Suite.DungeonSignal(Self, Record)
+	local Model = Record.Model
+	local Ok, Path = pcall(Model.GetFullName, Model)
+	if Ok and string.find(string.lower(Path), "dungeon", 1, true) then
+		return true
+	end
+	for Key, Value in Model:GetAttributes() do
+		if string.find(string.lower(tostring(Key) .. " " .. tostring(Value)), "dungeon", 1, true) then
 			return true
 		end
 	end
 	return false
 end
 
--- Boss Rush: attack the nearest loaded boss, otherwise travel between known boss spots.
-function Suite.BossRushTick(Self, Profile, AttackProfile)
-	local Record = Self:FindBoss()
-	if Record then
-		Self.WasFarming = true
-		Self.LastFarmedId = Record.Id
-		return Self:BossTick(Profile, AttackProfile)
+function Suite.WorldBossSignal(Self, Id)
+	local Cached = Self.WorldCache[Id]
+	if Cached ~= nil then
+		return Cached
 	end
-	local Set = {}
-	local CurrentRealm = Self.Native.Realm.current()
-	for Id, Info in Self.EnemyInfo do
-		if Info.Boss and (Info.Realm == nil or Info.Realm == CurrentRealm) then
-			Set[Id] = true
+	local Native = Self.Native
+	local World = false
+	pcall(function()
+		for Index, Zone in Native.Enemies.zones do
+			if Zone.enemy == Id then
+				World = true
+				return
+			end
+		end
+		for Index, Quest in Native.Quests.all do
+			if Quest.enemy == Id then
+				World = true
+				return
+			end
+		end
+		if Native.Regions.timedSpot(Id) then
+			World = true
+		end
+	end)
+	Self.WorldCache[Id] = World
+	return World
+end
+
+function Suite.FindRushBoss(Self)
+	local Chosen = next(Self.SelectedRush) ~= nil
+	local Best, Cost
+	for Model, Record in Self.Enemies do
+		if Self:ValidEnemy(Record) then
+			local Allowed = false
+			if Chosen then
+				Allowed = Self.SelectedRush[Record.Id] == true
+			else
+				local Definition = Self.Native.Enemies.get(Record.Id)
+				Allowed = Definition ~= nil and Self:IsBoss(Definition, Model) and (Self:DungeonSignal(Record) or not Self:WorldBossSignal(Record.Id))
+			end
+			if Allowed then
+				local Distance = (Record.Root.Position - Self.Root.Position).Magnitude
+				if not Cost or Distance < Cost then
+					Best = Record
+					Cost = Distance
+				end
+			end
 		end
 	end
-	if next(Set) == nil then
-		Self.PendingQuest = nil
-		Self:CloseDialog()
+	return Best
+end
+
+-- Dungeon enemies may not sit in workspace.Enemies, so look for them anywhere (every 3 seconds, only while waiting).
+function Suite.ScanOutsideEnemies(Self)
+	if os.clock() < Self.NextRushScan then
+		return
+	end
+	Self.NextRushScan = os.clock() + 3
+	for Index, Object in workspace:GetDescendants() do
+		if Object:IsA("Model") and not Self.Enemies[Object] and type(Object:GetAttribute("EnemyId")) == "string" and Object:FindFirstChildOfClass("Humanoid") and not Players:GetPlayerFromCharacter(Object) then
+			Self:TrackEnemy(Object)
+		end
+	end
+end
+
+function Suite.BossRushTick(Self, Profile, AttackProfile)
+	Self.PendingQuest = nil
+	Self:CloseDialog()
+	local Record = Self:FindRushBoss()
+	if not Record then
+		Self:ScanOutsideEnemies()
+		Record = Self:FindRushBoss()
+	end
+	Self.Target = Record
+	if not Record then
 		Self:StopFollowing()
-		Self.Status = "Boss Rush: no bosses known in this kingdom yet. Walk near one, then press Refresh."
+		Self.RushIdleSince = Self.RushIdleSince or os.clock()
+		if os.clock() - Self.RushIdleSince > 3 then
+			Self:StopMotion(true)
+		end
+		Self.Status = next(Self.SelectedRush) ~= nil and "Boss Rush: waiting for a selected dungeon boss" or "Boss Rush: waiting for a dungeon boss (map bosses are ignored)"
 		return nil
 	end
-	return Self:SelectedTick(Profile, AttackProfile, Set, "bosses")
+	Self.RushIdleSince = nil
+	Self:RequestStream(Record.Root.Position)
+	if not Self:EnsureMotion() then
+		Self.Status = "Waiting for character movement control"
+		return nil
+	end
+	Self.Motion.Target = Record
+	Self.Motion.Profile = AttackProfile
+	Self:MotionStep()
+	Self.Status = string.format("Boss Rush: %s / %.1f studs below", Record.Model.Name, Self.Depth)
+	return Record
 end
 
 function Suite.ChooseQuest(Self, Profile)
@@ -1362,6 +1874,8 @@ function Suite.ListLoaded(Self)
 		Self:Notify("Enemies", "Game systems are not ready yet: " .. tostring(Self.NativeStatus), 7, "warn")
 		return
 	end
+	Self.NextRushScan = 0
+	pcall(Self.ScanOutsideEnemies, Self)
 	local Lines, Count = {}, 0
 	for Model, Record in Self.Enemies do
 		Count += 1
@@ -1371,7 +1885,7 @@ function Suite.ListLoaded(Self)
 			table.insert(Names, Key)
 		end
 		table.sort(Names)
-		local Line = string.format("%s [%s] boss=%s attrs: %s", Model.Name, tostring(Record.Id), tostring(Definition and Self:IsBoss(Definition, Model)), table.concat(Names, ","))
+		local Line = string.format("%s [%s] boss=%s map=%s dungeon=%s path=%s attrs: %s", Model.Name, tostring(Record.Id), tostring(Definition and Self:IsBoss(Definition, Model)), tostring(type(Record.Id) == "string" and Self:WorldBossSignal(Record.Id)), tostring(Self:DungeonSignal(Record)), tostring(select(2, pcall(Model.GetFullName, Model))), table.concat(Names, ","))
 		print("[Clover] " .. Line)
 		if Count <= 6 then
 			table.insert(Lines, Line)
@@ -1509,6 +2023,13 @@ function Suite.PublishTargets(Self)
 	end
 	Controls.MobList:SetItems(Mobs)
 	Controls.BossList:SetItems(Bosses)
+	if Controls.RushList then
+		local Rush = {}
+		for Index, Item in Bosses do
+			table.insert(Rush, {Id = Item.Id, Label = Item.Label .. (Self:WorldBossSignal(Item.Id) and " (map)" or ""), Group = Item.Group})
+		end
+		Controls.RushList:SetItems(Rush)
+	end
 	Controls.TeleportList:SetItems(All)
 	if #All > 0 then
 		local Found = false
@@ -1846,15 +2367,19 @@ function Suite.ConfigDelete(Self, Name)
 end
 
 function Suite.ConfigSnapshot(Self)
-	local Mobs, Bosses = {}, {}
+	local Mobs, Bosses, RushIds = {}, {}, {}
 	for Id in Self.SelectedMobs do
 		table.insert(Mobs, Id)
 	end
 	for Id in Self.SelectedBosses do
 		table.insert(Bosses, Id)
 	end
+	for Id in Self.SelectedRush do
+		table.insert(RushIds, Id)
+	end
 	table.sort(Mobs)
 	table.sort(Bosses)
+	table.sort(RushIds)
 	return {
 		Version = 1,
 		Aura = Self.Flags.Aura,
@@ -1866,9 +2391,11 @@ function Suite.ConfigSnapshot(Self)
 		AutoSkills = Self.Flags.Skills,
 		SmartSwitch = Self.Flags.SmartSwitch,
 		SkillCooldown = Self.SkillCooldown,
+		SkillInput = Self.SkillInput,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
-		Bosses = Bosses
+		Bosses = Bosses,
+		Rush = RushIds
 	}
 end
 
@@ -1903,10 +2430,14 @@ function Suite.ConfigApply(Self, Data)
 	if type(Data.SkillCooldown) == "number" then
 		Controls.SkillCooldown:Set(Data.SkillCooldown)
 	end
+	if type(Data.SkillInput) == "string" then
+		Self.SkillInput = Data.SkillInput
+		Controls.SkillInput:SetCurrent(Data.SkillInput)
+	end
 	if Data.ShowStatus ~= nil then
 		Controls.Overlay:Set(Data.ShowStatus == true)
 	end
-	for Index, Pair in {{Self.SelectedMobs, Data.Mobs}, {Self.SelectedBosses, Data.Bosses}} do
+	for Index, Pair in {{Self.SelectedMobs, Data.Mobs}, {Self.SelectedBosses, Data.Bosses}, {Self.SelectedRush, Data.Rush}} do
 		table.clear(Pair[1])
 		if type(Pair[2]) == "table" then
 			for Position, Id in Pair[2] do
@@ -1918,6 +2449,7 @@ function Suite.ConfigApply(Self, Data)
 	end
 	Controls.MobList:Refresh()
 	Controls.BossList:Refresh()
+	Controls.RushList:Refresh()
 	Self.Target = nil
 end
 
@@ -2181,6 +2713,7 @@ do
 			Window.Visible = Value
 			Suite.WindowVisible = Value
 		end
+		Suite.SetWindowVisible = SetVisible
 
 		local Bar = New("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Theme.Bar, BorderSizePixel = 0}, Window)
 		New("TextLabel", {
@@ -2907,6 +3440,26 @@ do
 			Suite:Set("SmartSwitch", Value)
 			Suite.NextEquip = 0
 		end)
+		Controls.SkillInput = Dropdown(Combat, "Skill input", {
+			Placeholder = "Skill input",
+			Current = Suite.SkillInput,
+			OnSelect = function(Id)
+				Suite.SkillInput = Id
+			end
+		})
+		Controls.SkillInput:SetItems({
+			{Id = "Auto", Label = "Auto (detect device)"},
+			{Id = "Keyboard", Label = "Keyboard keys (PC)"},
+			{Id = "Mobile", Label = "Mobile buttons"},
+			{Id = "Tap", Label = "Mobile buttons: touch tap"},
+			{Id = "Signal", Label = "Mobile buttons: fire click"}
+		})
+		Button(Combat, "Learn mobile skill buttons", function()
+			Suite:StartLearn()
+		end, "Learn")
+		Button(Combat, "Forget learned buttons", function()
+			Suite:ForgetSkillButtons()
+		end, "Forget")
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
@@ -2923,7 +3476,7 @@ do
 		Controls.SkillCooldown = Slider(Combat, "Skill cooldown estimate (sec)", 1, 30, Suite.SkillCooldown, 0.5, function(Value)
 			Suite.SkillCooldown = Value
 		end)
-		Note(Combat, "Auto skills and smart switching work while Kill aura or a farm is on. Smart switching needs Auto skills, ignores the Attack slot, and cycles Grimoire, Melee and Sword once every skill on the current weapon is on cooldown. Set the cooldown estimate to match your skills.", 86)
+		Note(Combat, "Auto skills and smart switching work while Kill aura or a farm is on. Smart switching needs Auto skills, ignores the Attack slot, and cycles Grimoire, Melee and Sword once every skill on the current weapon is on cooldown. Set the cooldown estimate to match your skills. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F (do it once per weapon if their buttons differ).", 110)
 
 		-- Auto Farm (mobs and world bosses you pick)
 		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
@@ -2958,7 +3511,13 @@ do
 		Suite.Switches.BossRush = Toggle(Rush, "Boss Rush", Suite.Flags.Farm and Suite.Mode == "BossRush", function(Value)
 			Suite:Activate("BossRush", Value)
 		end)
-		Note(Rush, "Attacks the nearest loaded boss. When none is loaded it travels to the bosses it has seen or knows spawn areas for in your current kingdom, then keeps going. Only one farm mode runs at a time.", 74)
+		Controls.RushList = Dropdown(Rush, "Dungeon bosses", {Multi = true, Set = Suite.SelectedRush, Placeholder = "Auto-detect dungeon bosses", EmptyText = function() return Suite.TargetsStatus or "No bosses known yet. Enter the dungeon, then press Refresh list." end, OnChange = function()
+			Suite.Target = nil
+		end})
+		Button(Rush, "Refresh boss list", function()
+			Suite:RefreshNow()
+		end, "Refresh")
+		Note(Rush, "Only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 
 		-- Movement / TP
 		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
@@ -3177,6 +3736,7 @@ do
 		}, Gui)
 		Round(FarmButton, 8)
 		Suite.FarmButton = FarmButton
+		Suite.Launcher = Launcher
 		Hook(FarmButton.Activated, function()
 			Suite:Activate(Suite.Mode, not Suite.Flags.Farm)
 		end)
@@ -3210,6 +3770,7 @@ do
 		end)
 
 		Suite:LoadKnownTargets()
+		Suite:LoadSkillButtons()
 		Select(Farm)
 		if Preferences and Preferences.Visible == false then
 			SetVisible(false)
@@ -3240,6 +3801,7 @@ task.spawn(function()
 			end
 		end
 		pcall(Suite.UpdateStatus, Suite)
+		pcall(Suite.LearnCheck, Suite)
 		task.wait((Suite.Flags.Farm or Suite.Flags.Aura) and 0.1 or 0.5)
 	end
 end)
