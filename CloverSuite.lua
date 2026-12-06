@@ -26,13 +26,14 @@ local Preferences = Previous and {
 	RunSpeed = Previous.RunSpeed,
 	FightRadius = Previous.FightRadius,
 	RouteChoice = Previous.RouteChoice,
+	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
 }
 if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.17",
+	Version = "2026-12-06.18",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -54,6 +55,7 @@ local Suite = {
 	NextSmartSwitch = 0,
 	SkillInput = "Auto",
 	RunSpeed = 70,
+	StarwellDelay = 10,
 	FightRadius = 120,
 	ChestRange = 300,
 	ChestDone = {},
@@ -91,7 +93,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Dungeon" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Dungeon" or Preferences.Mode == "Starwell" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
@@ -124,6 +126,9 @@ if Preferences then
 	end
 	if type(Preferences.FightRadius) == "number" and Preferences.FightRadius == Preferences.FightRadius then
 		Suite.FightRadius = math.clamp(Preferences.FightRadius, 30, 300)
+	end
+	if type(Preferences.StarwellDelay) == "number" and Preferences.StarwellDelay == Preferences.StarwellDelay then
+		Suite.StarwellDelay = math.clamp(Preferences.StarwellDelay, 3, 30)
 	end
 	if type(Preferences.RouteChoice) == "string" then
 		Suite.RouteChoice = Preferences.RouteChoice
@@ -531,6 +536,7 @@ end
 function Suite.CancelWork(Self)
 	Self:StopMotion(true)
 	Self.Run = nil
+	Self.SW = nil
 	Self.FightRecord = nil
 	Self.PendingQuest = nil
 	Self.Target = nil
@@ -558,6 +564,7 @@ function Suite.Activate(Self, Mode, On)
 		if Self.Mode ~= Mode or not Self.Flags.Farm then
 			Self.Target = nil
 			Self.PendingQuest = nil
+			Self.SW = nil
 			Self:StopFollowing()
 			Self:CloseDialog()
 		end
@@ -1517,6 +1524,8 @@ end
 
 -- Moves the character (through the farm motion system when it is active).
 function Suite.MoveTo(Self, Position)
+	Self.OwnMovePosition = Position
+	Self.OwnMoveTime = os.clock()
 	if Self.Motion then
 		Self.Motion.Position = Position
 	end
@@ -1836,6 +1845,389 @@ function Suite.PuzzleTick(Self, Root)
 	Self.PuzzleBusyUntil = Now + 1.5
 	Self.Status = string.format("Dungeon: using %s (try %d)", tostring(Prompt.ActionText ~= "" and Prompt.ActionText or Prompt.Parent and Prompt.Parent.Name or "prompt"), Self.PuzzleAttempts[Prompt])
 	return true
+end
+
+-- Starwell auto farm: enter the dungeon, clear it, leave, repeat --------------
+Suite.StarwellEnterWords = {"enter", "start", "confirm", "ready", "begin", "play", "yes", "go"}
+Suite.StarwellLeaveWords = {"leave", "exit", "claim", "collect", "continue", "finish", "return", "confirm", "ok", "yes"}
+Suite.StarwellExitPrompts = {"exit", "leave", "claim", "collect", "finish", "return", "complete"}
+Suite.ScanWords = {"starwell", "dungeon", "raid", "portal", "instance", "queue", "lobby", "party", "teleport"}
+
+function Suite.HasWord(Self, Text, Words)
+	local Lower = string.lower(tostring(Text))
+	for Index, Word in Words do
+		if string.find(Lower, Word, 1, true) then
+			return Word
+		end
+	end
+	return nil
+end
+
+function Suite.EntranceWordNow(Self)
+	local Text = Self.EntranceInput and Self.EntranceInput:Get() or ""
+	Text = string.lower(string.match(Text, "^%s*(.-)%s*$") or "")
+	if Text == "" then
+		return "starwell"
+	end
+	return Text
+end
+
+-- Nearest enabled prompt whose text or nearby parent names contain one of the words.
+function Suite.FindKeywordPrompt(Self, Words, Position, Depth)
+	local Now = os.clock()
+	local Key = table.concat(Words, ",") .. ":" .. tostring(Depth)
+	if Now >= (Self.NextKeywordScan or 0) or Self.KeywordKey ~= Key then
+		Self.NextKeywordScan = Now + 2
+		Self.KeywordKey = Key
+		local List = {}
+		for Index, Object in workspace:GetDescendants() do
+			if Object:IsA("ProximityPrompt") and not ChestLike(Object) then
+				local Texts = {Object.ActionText, Object.ObjectText}
+				local Current = Object.Parent
+				for Level = 1, Depth or 4 do
+					if Current and Current ~= workspace then
+						table.insert(Texts, Current.Name)
+						Current = Current.Parent
+					end
+				end
+				if Self:HasWord(table.concat(Texts, " "), Words) then
+					table.insert(List, Object)
+				end
+			end
+		end
+		Self.KeywordCache = List
+	end
+	local Best, BestPosition, Cost
+	for Index, Prompt in Self.KeywordCache or {} do
+		if Prompt.Parent and Prompt.Enabled then
+			local At = PromptPosition(Prompt)
+			if At then
+				local Distance = (At - Position).Magnitude
+				if not Cost or Distance < Cost then
+					Best = Prompt
+					BestPosition = At
+					Cost = Distance
+				end
+			end
+		end
+	end
+	return Best, BestPosition
+end
+
+function Suite.FindNamedPosition(Self, Word)
+	for Index, Object in workspace:GetDescendants() do
+		if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Word, 1, true) then
+			if Object:IsA("BasePart") then
+				return Object.Position
+			end
+			local Ok, Pivot = pcall(Object.GetPivot, Object)
+			if Ok then
+				return Pivot.Position
+			end
+		end
+	end
+	return nil
+end
+
+-- Clicks the first visible on-screen button whose text is exactly one of the words.
+function Suite.ClickWords(Self, Words)
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if not Gui then
+		return false
+	end
+	for Index, Object in Gui:GetDescendants() do
+		if Object:IsA("TextButton") and EffectivelyVisible(Object) then
+			local Text = string.lower(tostring(Object.Text))
+			Text = string.match(Text, "^%s*(.-)%s*$") or Text
+			for Order, Word in Words do
+				if Text == Word then
+					if not FireButton(Object) then
+						local X, Y = RawCenter(Object)
+						TapRaw(X, Y)
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function Suite.StarwellReset(Self)
+	Self.Run = nil
+	Self.FightRecord = nil
+	Self.Target = nil
+	table.clear(Self.ChestDone)
+	table.clear(Self.PuzzleAttempts)
+	table.clear(Self.PuzzleNext)
+	table.clear(Self.IgnoreEnemy)
+	Self.ChestCache = nil
+	Self.PuzzleCache = nil
+	Self.ChestBusyUntil = 0
+	Self.PuzzleBusyUntil = 0
+	Self.NextChest = 0
+end
+
+function Suite.StarwellLeave(Self, SW, Now)
+	if Now < SW.NextExit then
+		Self.Status = "Starwell: cleared, waiting to leave"
+		return
+	end
+	SW.NextExit = Now + 5
+	SW.ExitTries += 1
+	Self:ClickWords(Self.StarwellLeaveWords)
+	local Prompt, At = Self:FindKeywordPrompt(Self.StarwellExitPrompts, Self.Root.Position, 3)
+	if Prompt then
+		Self:RequestStream(At)
+		Self:MoveTo(At + Vector3.new(0, 3, 0))
+		Self:StopMotion(false)
+		FirePrompt(Prompt)
+		SW.LeaveAt = Now
+		Self.Status = "Starwell: cleared, leaving"
+		return
+	end
+	Self.Status = "Starwell: cleared. No exit prompt found (try " .. SW.ExitTries .. ")"
+	if SW.ExitTries == 3 then
+		Self:Notify("Starwell", "Cleared, but I could not find an exit. Leave by hand (or press Scan inside the dungeon and send me the report).", 8, "warn")
+	end
+end
+
+function Suite.StarwellTick(Self, Profile, AttackProfile)
+	local Now = os.clock()
+	local SW = Self.SW
+	if not SW then
+		SW = {Phase = "Enter", Last = Self.Root.Position, Runs = 0, EnterAt = 0, EnterTries = 0, LeaveAt = 0, NextClick = 0, NextTry = 0, NextExit = 0, ExitTries = 0}
+		Self.SW = SW
+		Self:StarwellReset()
+	end
+	-- The game moved us far away on its own: we entered or left the dungeon.
+	local Position = Self.Root.Position
+	local Jump = (Position - SW.Last).Magnitude
+	SW.Last = Position
+	if Jump > 200 then
+		local Own = Self.OwnMovePosition ~= nil and Now - (Self.OwnMoveTime or 0) < 2 and (Position - Self.OwnMovePosition).Magnitude < 60
+		if not Own then
+			if SW.Phase == "Enter" and SW.EnterAt > 0 and Now - SW.EnterAt < 40 then
+				SW.Phase = "Inside"
+				SW.IdleSince = nil
+				SW.ExitTries = 0
+				SW.EnterTries = 0
+				SW.LeaveAt = 0
+				Self:StarwellReset()
+				Self:Notify("Starwell", "Entered the dungeon. Clearing it...", 5, "success")
+			elseif SW.Phase == "Inside" then
+				SW.Phase = "Enter"
+				SW.Runs += 1
+				SW.EnterAt = 0
+				SW.IdleSince = nil
+				Self:StarwellReset()
+				Self:Notify("Starwell", "Run " .. SW.Runs .. " finished. Going back in...", 5, "success")
+			end
+		end
+	end
+
+	if SW.Phase == "Enter" then
+		Self:StopFollowing()
+		if SW.EnterAt > 0 and Now - SW.EnterAt < 12 then
+			if Now >= SW.NextClick then
+				SW.NextClick = Now + 1
+				Self:ClickWords(Self.StarwellEnterWords)
+			end
+			Self.Status = "Starwell: entering... (runs done: " .. SW.Runs .. ")"
+			return nil
+		end
+		local Word = Self:EntranceWordNow()
+		local Prompt, At = Self:FindKeywordPrompt({Word}, Self.Root.Position, 2)
+		if Prompt then
+			Self.LastSeen["starwell:entrance"] = At
+			Self:RequestStream(At)
+			Self:MoveTo(At + Vector3.new(0, 3, 0))
+			Self:StopMotion(false)
+			FirePrompt(Prompt)
+			SW.EnterAt = Now
+			SW.EnterTries += 1
+			Self.Status = "Starwell: entrance used"
+			if SW.EnterTries == 4 then
+				Self:Notify("Starwell", "I used the entrance 4 times but nothing changed. Press Scan next to the entrance and send me the report.", 9, "warn")
+			end
+			return nil
+		end
+		local Known = Self.LastSeen["starwell:entrance"]
+		if not Known and Now >= SW.NextTry then
+			SW.NextTry = Now + 4
+			local Found = Self:FindNamedPosition(Word)
+			if Found then
+				Self.LastSeen["starwell:entrance"] = Found
+				Known = Found
+			end
+		end
+		if Known then
+			if Now >= SW.NextTry then
+				SW.NextTry = Now + 4
+				Self:Travel(Known)
+			end
+			Self.Status = "Starwell: loading the entrance area"
+		else
+			Self.Status = "Starwell: entrance not found. Stand near the Starwell entrance in Heart once, or change the entrance keyword."
+		end
+		return nil
+	end
+
+	-- Inside the dungeon
+	if SW.LeaveAt > 0 and Now - SW.LeaveAt < 12 then
+		Self:StopFollowing()
+		if Now >= SW.NextClick then
+			SW.NextClick = Now + 1
+			Self:ClickWords(Self.StarwellLeaveWords)
+		end
+		Self.Status = "Starwell: leaving..."
+		return nil
+	end
+	local Target = Self:DungeonTick(Profile, AttackProfile)
+	local Cleared = Target == nil and string.find(tostring(Self.Status), "cleared", 1, true) ~= nil
+	if Cleared then
+		SW.IdleSince = SW.IdleSince or Now
+		if Now - SW.IdleSince >= Self.StarwellDelay then
+			Self:StarwellLeave(SW, Now)
+		else
+			Self.Status = string.format("Starwell: looks cleared, leaving in %ds", math.ceil(Self.StarwellDelay - (Now - SW.IdleSince)))
+		end
+	else
+		SW.IdleSince = nil
+	end
+	return Target
+end
+
+-- Collects everything that could describe the dungeon and copies it to your clipboard.
+function Suite.ScanDungeon(Self)
+	local Lines = {}
+	local function Add(Text)
+		if #Lines < 500 then
+			table.insert(Lines, Text)
+		end
+	end
+	local function Full(Object)
+		local Ok, Name = pcall(Object.GetFullName, Object)
+		return Ok and Name or Object.Name
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	Add("=== Clover scan v" .. tostring(Self.Version) .. " ===")
+	if Root then
+		Add(string.format("Position %.0f, %.0f, %.0f", Root.Position.X, Root.Position.Y, Root.Position.Z))
+	end
+	if Self.NativeReady then
+		Add("Realm: " .. tostring(Self.Native.Realm.current()))
+	end
+	Add("--- Player attributes ---")
+	for Key, Value in Player:GetAttributes() do
+		Add(tostring(Key) .. " = " .. tostring(Value))
+	end
+	Add("--- ReplicatedStorage names with dungeon words ---")
+	local Count = 0
+	for Index, Object in ReplicatedStorage:GetDescendants() do
+		if Count < 60 and Self:HasWord(Object.Name, Self.ScanWords) then
+			Count += 1
+			Add(Object.ClassName .. "  " .. Full(Object))
+		end
+	end
+	Add("--- Remotes ---")
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	if Remotes then
+		for Index, Object in Remotes:GetChildren() do
+			Add(Object.ClassName .. "  " .. Object.Name)
+		end
+	end
+	Add("--- Shared.Data modules ---")
+	local Shared = ReplicatedStorage:FindFirstChild("Shared")
+	local Data = Shared and Shared:FindFirstChild("Data")
+	if Data then
+		local Names = {}
+		for Index, Object in Data:GetChildren() do
+			table.insert(Names, Object.Name)
+		end
+		Add(table.concat(Names, ", "))
+		for Index, Object in Data:GetChildren() do
+			if Object:IsA("ModuleScript") and Self:HasWord(Object.Name, {"dungeon", "raid", "instance", "starwell"}) then
+				Add("--- contents of " .. Object.Name .. " ---")
+				local Ok, Result = pcall(require, Object)
+				if Ok and type(Result) == "table" then
+					local function Dump(Value, Depth, Prefix)
+						local Shown = 0
+						for Key, Item in Value do
+							Shown += 1
+							if Shown > 30 then
+								Add(Prefix .. "...")
+								break
+							end
+							if type(Item) == "table" then
+								Add(Prefix .. tostring(Key) .. " = {")
+								if Depth < 2 then
+									Dump(Item, Depth + 1, Prefix .. "  ")
+								end
+							else
+								Add(Prefix .. tostring(Key) .. " = " .. tostring(Item))
+							end
+						end
+					end
+					Dump(Result, 0, "")
+				else
+					Add("could not read it: " .. tostring(Result))
+				end
+			end
+		end
+	end
+	Add("--- Workspace: dungeon words, plus every prompt within 80 studs ---")
+	local Found = 0
+	for Index, Object in workspace:GetDescendants() do
+		if Found < 80 then
+			local Line
+			if Object:IsA("ProximityPrompt") then
+				local At = PromptPosition(Object)
+				local Distance = (At and Root) and (At - Root.Position).Magnitude or math.huge
+				local Hit = Self:HasWord(tostring(Object.ActionText) .. " " .. tostring(Object.ObjectText) .. " " .. Full(Object), Self.ScanWords)
+				if Hit or Distance <= 80 then
+					Line = string.format("PROMPT action=%q object=%q dist=%s  %s", Object.ActionText, Object.ObjectText, Distance == math.huge and "?" or string.format("%.0f", Distance), Full(Object))
+				end
+			elseif (Object:IsA("Model") or Object:IsA("BasePart")) and Self:HasWord(Object.Name, Self.ScanWords) then
+				Line = Object.ClassName .. "  " .. Full(Object)
+			end
+			if Line then
+				Found += 1
+				Add(Line)
+			end
+		end
+	end
+	Add("--- On-screen text with dungeon words ---")
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	local Shown = 0
+	if Gui then
+		for Index, Object in Gui:GetDescendants() do
+			if Shown < 40 and (Object:IsA("TextLabel") or Object:IsA("TextButton")) and Object.Text ~= "" and EffectivelyVisible(Object) and Self:HasWord(Object.Text, Self.ScanWords) then
+				Shown += 1
+				Add(Object.ClassName .. " \"" .. string.sub(Object.Text, 1, 60) .. "\"  " .. Full(Object))
+			end
+		end
+	end
+	Add("--- Enemies loaded ---")
+	local Listed = 0
+	for Model, Record in Self.Enemies do
+		if Listed < 15 then
+			Listed += 1
+			Add(Model.Name .. " [" .. tostring(Record.Id) .. "] " .. Full(Model))
+		end
+	end
+	local Report = table.concat(Lines, "\n")
+	print(Report)
+	local Clip = setclipboard or toclipboard
+	local Copied = false
+	if type(Clip) == "function" then
+		Copied = pcall(Clip, Report)
+	end
+	if Self:ConfigPrepare() then
+		pcall(writefile, "CloverAdventure/dungeon_scan.txt", Report)
+	end
+	Self:Notify("Scan", (Copied and "Report copied to your clipboard. Paste it into the chat." or "Report printed to the console (and saved in CloverAdventure/dungeon_scan.txt).") .. " " .. #Lines .. " lines.", 9, "success")
 end
 
 function Suite.DungeonTick(Self, Profile, AttackProfile)
@@ -2389,6 +2781,8 @@ function Suite.Travel(Self, Position)
 	Self.Motion.Profile = nil
 	Self.Motion.Aim = nil
 	Self.Motion.Position = Destination
+	Self.OwnMovePosition = Destination
+	Self.OwnMoveTime = os.clock()
 	Self.Root.CFrame = CFrame.new(Destination) * Self.Motion.Upright
 	Self.Root.AssemblyLinearVelocity = Vector3.zero
 	Self.Root.AssemblyAngularVelocity = Vector3.zero
@@ -3359,7 +3753,7 @@ function Suite.UpdateStatus(Self)
 	end
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
-		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Quest = "Auto Quest"}
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Starwell = "Starwell Auto Farm", Quest = "Auto Quest"}
 		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 	end
 end
@@ -3468,6 +3862,8 @@ function Suite.Tick(Self)
 			Target = Self:BossRushTick(Profile, AttackProfile)
 		elseif Self.Mode == "Dungeon" then
 			Target = Self:DungeonTick(Profile, AttackProfile)
+		elseif Self.Mode == "Starwell" then
+			Target = Self:StarwellTick(Profile, AttackProfile)
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -4421,6 +4817,18 @@ do
 		end, "Refresh")
 		Note(Rush, "Only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 		-- Dungeon
+		Suite.Switches.Starwell = Toggle(Dungeon, "Starwell auto farm (enter, clear, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Starwell", function(Value)
+			Suite:Activate("Starwell", Value)
+		end)
+		Suite.EntranceInput = TextInput(Dungeon, "Entrance keyword", "starwell")
+		Suite.EntranceInput:Set("starwell")
+		Controls.StarwellDelay = Slider(Dungeon, "Wait after clearing (sec)", 3, 30, Suite.StarwellDelay, 1, function(Value)
+			Suite.StarwellDelay = Value
+		end)
+		Button(Dungeon, "Scan for Starwell info (copies report)", function()
+			Suite:ScanDungeon()
+		end, "Scan")
+		Note(Dungeon, "Starwell auto farm: stand in Heart near the Starwell entrance and turn it on. It uses the entrance, clears the dungeon with the auto clear below (enemies, chests, levers, lantern), leaves when nothing is left, then goes back in. The first time, walk near the entrance so it can find it. If it cannot find the entrance, enter once by hand, press Scan, and send me the report.", 110)
 		Controls.Chests = Toggle(Dungeon, "Auto open chests", Suite.Flags.Chests, function(Value)
 			Suite:Set("Chests", Value)
 		end)
