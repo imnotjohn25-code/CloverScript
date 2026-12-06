@@ -5,6 +5,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local CollectionService = game:GetService("CollectionService")
+local HttpService = game:GetService("HttpService")
 local Player = Players.LocalPlayer
 local Previous = Environment.CloverSuite
 local Preferences = Previous and {
@@ -24,7 +25,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.9",
+	Version = "2026-12-06.11",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -421,6 +422,9 @@ function Suite.Destroy(Self)
 	table.clear(Self.Enemies)
 	if Self.AimAdapter and Self.Native.Combat and Self.Native.Combat.aim == Self.AimAdapter then
 		Self.Native.Combat.aim = Self.OriginalAim
+	end
+	if Self.TargetsSaveDirty then
+		pcall(Self.SaveKnownTargets, Self)
 	end
 	if Self.Gui then
 		pcall(Self.Gui.Destroy, Self.Gui)
@@ -1269,7 +1273,13 @@ function Suite.CollectTargets(Self)
 		for Model, Record in Self.Enemies do
 			if type(Record.Id) == "string" then
 				if Record.Root then
-					Self.LastSeen[Record.Id] = Record.Root.Position
+					local Old = Self.LastSeen[Record.Id]
+					local Now = Record.Root.Position
+					local Known = Self.EnemyInfo[Record.Id]
+					if (not Known or Known.Boss) and (not Old or (Old - Now).Magnitude > 15) then
+						Self.TargetsSaveDirty = true
+					end
+					Self.LastSeen[Record.Id] = Now
 				end
 				local Info = Self.EnemyInfo[Record.Id]
 				local Definition = Native.Enemies.get(Record.Id)
@@ -1353,13 +1363,118 @@ function Suite.PublishTargets(Self)
 	Self.TargetsPublished = true
 end
 
+local TargetsFile = "CloverAdventure/targets.json"
+
+function Suite.SaveKnownTargets(Self)
+	Self.TargetsSaveDirty = false
+	Self.NextTargetSave = os.clock() + 15
+	local Enemies, Positions = {}, {}
+	for Id, Info in Self.EnemyInfo do
+		local Realm = Info.Realm
+		if type(Realm) ~= "string" and type(Realm) ~= "number" then
+			Realm = nil
+		end
+		local City = Info.City
+		if type(City) ~= "string" and type(City) ~= "number" then
+			City = nil
+		end
+		Enemies[Id] = {
+			Name = tostring(Info.Name),
+			City = City,
+			Realm = Realm,
+			Boss = Info.Boss == true,
+			Level = type(Info.Level) == "number" and Info.Level or 0
+		}
+		local Position = Self.LastSeen[Id]
+		if Info.Boss and typeof(Position) == "Vector3" then
+			Positions[Id] = {Position.X, Position.Y, Position.Z}
+		end
+	end
+	local Data = {Version = 1, Enemies = Enemies, Positions = Positions}
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
+		if Ok then
+			pcall(writefile, TargetsFile, Text)
+		end
+	else
+		Environment.CloverTargets = Data
+	end
+end
+
+function Suite.LoadKnownTargets(Self)
+	local Data
+	if Self:ConfigPrepare() then
+		local Ok, Exists = pcall(function()
+			return isfile(TargetsFile)
+		end)
+		if Ok and Exists then
+			local Read, Text = pcall(readfile, TargetsFile)
+			if Read then
+				local Done, Decoded = pcall(HttpService.JSONDecode, HttpService, Text)
+				if Done then
+					Data = Decoded
+				end
+			end
+		end
+	else
+		Data = Environment.CloverTargets
+	end
+	if type(Data) ~= "table" then
+		return
+	end
+	if type(Data.Enemies) == "table" then
+		for Id, Saved in Data.Enemies do
+			if type(Id) == "string" and type(Saved) == "table" and not Self.EnemyInfo[Id] then
+				Self.EnemyInfo[Id] = {
+					Id = Id,
+					Name = type(Saved.Name) == "string" and Saved.Name or Id,
+					City = Saved.City,
+					Realm = Saved.Realm,
+					Boss = Saved.Boss == true,
+					Level = type(Saved.Level) == "number" and Saved.Level or 0
+				}
+			end
+		end
+	end
+	if type(Data.Positions) == "table" then
+		for Id, Position in Data.Positions do
+			if type(Id) == "string" and type(Position) == "table" and type(Position[1]) == "number" and type(Position[2]) == "number" and type(Position[3]) == "number" and not Self.LastSeen[Id] then
+				Self.LastSeen[Id] = Vector3.new(Position[1], Position[2], Position[3])
+			end
+		end
+	end
+	Self.TargetsDirty = true
+end
+
+function Suite.ForgetKnownTargets(Self)
+	table.clear(Self.EnemyInfo)
+	table.clear(Self.LastSeen)
+	table.clear(Self.LastVisit)
+	if Self:ConfigPrepare() then
+		pcall(function()
+			if isfile(TargetsFile) then
+				delfile(TargetsFile)
+			end
+		end)
+	else
+		Environment.CloverTargets = nil
+	end
+	Self.TargetsSaveDirty = false
+	Self.TargetsDirty = true
+	Self.ForceScan = true
+end
+
 function Suite.RefreshTargets(Self)
 	Self:CollectTargets()
 	if Self.Native.Realm.current() ~= Self.PublishedRealm then
 		Self.TargetsDirty = true
 	end
 	if Self.TargetsDirty or not Self.TargetsPublished then
+		Self.TargetsSaveDirty = true
 		Self:PublishTargets()
+	end
+	if Self.TargetsSaveDirty and os.clock() >= (Self.NextTargetSave or 0) then
+		pcall(Self.SaveKnownTargets, Self)
 	end
 end
 
@@ -1473,6 +1588,161 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 		Self.NextScout = os.clock() + math.max(Delay, 1)
 	end
 	return nil
+end
+
+local ConfigFolder = "CloverAdventure"
+local ConfigDirectory = "CloverAdventure/configs"
+
+function Suite.ConfigFiles(Self)
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfolder) == "function" and type(makefolder) == "function" and type(listfiles) == "function" and type(delfile) == "function"
+end
+
+function Suite.ConfigName(Self, Text)
+	local Name = string.gsub(tostring(Text or ""), "[^%w%s%-_]", "")
+	Name = string.match(Name, "^%s*(.-)%s*$")
+	if not Name or Name == "" then
+		return nil
+	end
+	return string.sub(Name, 1, 30)
+end
+
+function Suite.ConfigStore(Self)
+	Environment.CloverConfigs = Environment.CloverConfigs or {}
+	return Environment.CloverConfigs
+end
+
+function Suite.ConfigPrepare(Self)
+	if not Self:ConfigFiles() then
+		return false
+	end
+	return (pcall(function()
+		if not isfolder(ConfigFolder) then
+			makefolder(ConfigFolder)
+		end
+		if not isfolder(ConfigDirectory) then
+			makefolder(ConfigDirectory)
+		end
+	end))
+end
+
+function Suite.ConfigNames(Self)
+	local Names = {}
+	if Self:ConfigPrepare() then
+		local Ok, Files = pcall(listfiles, ConfigDirectory)
+		if Ok and type(Files) == "table" then
+			for Index, Path in Files do
+				local Name = string.match(tostring(Path), "([^/\\]+)%.json$")
+				if Name then
+					table.insert(Names, Name)
+				end
+			end
+		end
+	else
+		for Name in Self:ConfigStore() do
+			table.insert(Names, Name)
+		end
+	end
+	table.sort(Names)
+	return Names
+end
+
+function Suite.ConfigRead(Self, Name)
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(readfile, ConfigDirectory .. "/" .. Name .. ".json")
+		if not Ok then
+			return nil
+		end
+		local Done, Data = pcall(HttpService.JSONDecode, HttpService, Text)
+		if Done and type(Data) == "table" then
+			return Data
+		end
+		return nil
+	end
+	return Self:ConfigStore()[Name]
+end
+
+function Suite.ConfigWrite(Self, Name, Data)
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
+		if not Ok then
+			return false
+		end
+		return (pcall(writefile, ConfigDirectory .. "/" .. Name .. ".json", Text))
+	end
+	Self:ConfigStore()[Name] = Data
+	return true
+end
+
+function Suite.ConfigDelete(Self, Name)
+	if Self:ConfigPrepare() then
+		return (pcall(delfile, ConfigDirectory .. "/" .. Name .. ".json"))
+	end
+	Self:ConfigStore()[Name] = nil
+	return true
+end
+
+function Suite.ConfigSnapshot(Self)
+	local Mobs, Bosses = {}, {}
+	for Id in Self.SelectedMobs do
+		table.insert(Mobs, Id)
+	end
+	for Id in Self.SelectedBosses do
+		table.insert(Bosses, Id)
+	end
+	table.sort(Mobs)
+	table.sort(Bosses)
+	return {
+		Version = 1,
+		Aura = Self.Flags.Aura,
+		IncludeBossQuests = Self.Flags.Bosses,
+		Slot = Self.Slot,
+		Depth = Self.Depth,
+		SwitchDelay = Self.SwitchDelay,
+		AttackDelay = Self.AttackDelay,
+		ShowStatus = Self.OverlayEnabled,
+		Mobs = Mobs,
+		Bosses = Bosses
+	}
+end
+
+function Suite.ConfigApply(Self, Data)
+	local Controls = Self.Controls
+	if Data.Aura ~= nil then
+		Controls.Aura:Set(Data.Aura == true)
+	end
+	if Data.IncludeBossQuests ~= nil then
+		Controls.Bosses:Set(Data.IncludeBossQuests == true)
+	end
+	if type(Data.Slot) == "string" then
+		Self.Slot = Data.Slot
+		Self.NextEquip = 0
+		Controls.Slot:SetCurrent(Data.Slot)
+	end
+	if type(Data.Depth) == "number" then
+		Controls.Depth:Set(Data.Depth)
+	end
+	if type(Data.SwitchDelay) == "number" then
+		Controls.SwitchDelay:Set(Data.SwitchDelay)
+	end
+	if type(Data.AttackDelay) == "number" then
+		Controls.AttackDelay:Set(Data.AttackDelay)
+	end
+	if Data.ShowStatus ~= nil then
+		Controls.Overlay:Set(Data.ShowStatus == true)
+	end
+	for Index, Pair in {{Self.SelectedMobs, Data.Mobs}, {Self.SelectedBosses, Data.Bosses}} do
+		table.clear(Pair[1])
+		if type(Pair[2]) == "table" then
+			for Position, Id in Pair[2] do
+				if type(Id) == "string" then
+					Pair[1][Id] = true
+				end
+			end
+		end
+	end
+	Controls.MobList:Refresh()
+	Controls.BossList:Refresh()
+	Self.Target = nil
 end
 
 function Suite.UpdateStatus(Self)
@@ -2068,6 +2338,36 @@ do
 			return Control
 		end
 
+		local function TextInput(Tab, Name, Placeholder)
+			local Frame = Row(Tab, 52)
+			RowLabel(Frame, Name, 0.4)
+			local Box = New("TextBox", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -10, 0.5, 0),
+				Size = UDim2.new(0.6, -14, 0, 34),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				Text = "",
+				PlaceholderText = Placeholder or "",
+				PlaceholderColor3 = Theme.Muted,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				ClearTextOnFocus = false,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+			Round(Box, 8)
+			New("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, Box)
+			local Control = {}
+			function Control.Get(Self)
+				return Box.Text
+			end
+			function Control.Set(Self, Value)
+				Box.Text = tostring(Value or "")
+			end
+			return Control
+		end
+
 		-- Dropdown (single or multi select)
 		local function Dropdown(Tab, Name, Config)
 			Tab.Order += 1
@@ -2322,6 +2622,9 @@ do
 				end
 				Refresh()
 			end
+			function Control.Refresh(Self)
+				Refresh()
+			end
 			if not Config.Multi and Config.Current then
 				Control.Current = Config.Current
 				Control.CurrentLabel = Config.CurrentLabel
@@ -2489,6 +2792,141 @@ do
 			Suite.AttackDelay = Value
 		end)
 		Note(Settings, "Switch delay: how long to wait after a kill, and at each spawn area, before moving to the next selected target. Extra attack delay is added between attacks.", 62)
+		Note(Settings, "Configurations save your selected mobs and bosses, delays, farm depth, attack slot, kill aura and the other toggles on this page.", 62)
+		if not Suite:ConfigFiles() then
+			Note(Settings, "Your executor cannot save files, so configurations are only kept until you leave the game.", 50)
+		end
+		local ConfigName = TextInput(Settings, "Config name", "Type a name")
+		Controls.ConfigList = Dropdown(Settings, "Saved configs", {
+			Placeholder = "Choose a config",
+			EmptyText = function()
+				return "No saved configs yet. Type a name and press Add."
+			end,
+			OnSelect = function(Id)
+				Suite.ConfigChoice = Id
+				ConfigName:Set(Id)
+			end
+		})
+		local function PublishConfigs()
+			local Items = {}
+			for Index, Name in Suite:ConfigNames() do
+				table.insert(Items, {Id = Name, Label = Name})
+			end
+			Controls.ConfigList:SetItems(Items)
+			local Found = false
+			for Index, Item in Items do
+				if Item.Id == Suite.ConfigChoice then
+					Found = true
+				end
+			end
+			if not Found then
+				Suite.ConfigChoice = nil
+			end
+			Controls.ConfigList:SetCurrent(Suite.ConfigChoice)
+		end
+		Button(Settings, "Add new config", function()
+			local Name = Suite:ConfigName(ConfigName:Get())
+			if not Name then
+				Suite:Notify("Config", "Type a name first (letters, numbers, spaces, - and _).", 5, "warn")
+				return
+			end
+			for Index, Existing in Suite:ConfigNames() do
+				if Existing == Name then
+					Suite:Notify("Config", "A config called \"" .. Name .. "\" already exists. Choose it and press Update instead.", 6, "warn")
+					return
+				end
+			end
+			if Suite:ConfigWrite(Name, Suite:ConfigSnapshot()) then
+				Suite.ConfigChoice = Name
+				PublishConfigs()
+				Suite:Notify("Config", "Saved \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Could not save the config.", 6, "error")
+			end
+		end, "Add")
+		Button(Settings, "Update selected config", function()
+			local Old = Suite.ConfigChoice
+			if not Old then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			local Name = Suite:ConfigName(ConfigName:Get()) or Old
+			if Name ~= Old then
+				for Index, Existing in Suite:ConfigNames() do
+					if Existing == Name then
+						Suite:Notify("Config", "A config called \"" .. Name .. "\" already exists.", 6, "warn")
+						return
+					end
+				end
+			end
+			if not Suite:ConfigWrite(Name, Suite:ConfigSnapshot()) then
+				Suite:Notify("Config", "Could not save the config.", 6, "error")
+				return
+			end
+			if Name ~= Old then
+				Suite:ConfigDelete(Old)
+			end
+			Suite.ConfigChoice = Name
+			PublishConfigs()
+			Suite:Notify("Config", Name ~= Old and ("Renamed and updated \"" .. Name .. "\".") or ("Updated \"" .. Name .. "\" with your current settings."), 5, "success")
+		end, "Update")
+		Button(Settings, "Load selected config", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			local Data = Suite:ConfigRead(Name)
+			if not Data then
+				Suite:Notify("Config", "Could not read \"" .. Name .. "\".", 6, "error")
+				return
+			end
+			local Ok, Failure = pcall(Suite.ConfigApply, Suite, Data)
+			if Ok then
+				Suite:Notify("Config", "Loaded \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
+			end
+		end, "Load")
+		local DeleteArmed = false
+		local DeleteButton
+		DeleteButton = Button(Settings, "Delete selected config", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			if not DeleteArmed then
+				DeleteArmed = true
+				DeleteButton.Text = "Sure?"
+				DeleteButton.BackgroundColor3 = Theme.Danger
+				task.delay(3, function()
+					DeleteArmed = false
+					if DeleteButton.Parent then
+						DeleteButton.Text = "Delete"
+						DeleteButton.BackgroundColor3 = Theme.Pill
+					end
+				end)
+				return
+			end
+			DeleteArmed = false
+			DeleteButton.Text = "Delete"
+			DeleteButton.BackgroundColor3 = Theme.Pill
+			if Suite:ConfigDelete(Name) then
+				Suite.ConfigChoice = nil
+				ConfigName:Set("")
+				PublishConfigs()
+				Suite:Notify("Config", "Deleted \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Could not delete \"" .. Name .. "\".", 6, "error")
+			end
+		end, "Delete")
+		PublishConfigs()
+		Note(Settings, "The mobs, bosses and boss positions you discover are saved automatically in CloverAdventure/targets.json and loaded every time you run the script.", 62)
+		Button(Settings, "Forget saved mobs and bosses", function()
+			Suite:ForgetKnownTargets()
+			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
+		end, "Forget")
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
@@ -2559,6 +2997,7 @@ do
 			end
 		end)
 
+		Suite:LoadKnownTargets()
 		Select(Farm)
 		if Preferences and Preferences.Visible == false then
 			SetVisible(false)
