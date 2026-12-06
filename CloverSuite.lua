@@ -16,6 +16,7 @@ local Preferences = Previous and {
 	Visible = Previous.WindowVisible,
 	Overlay = Previous.OverlayEnabled,
 	Depth = Previous.Depth or Previous.Height,
+	LastSeen = type(Previous.LastSeen) == "table" and table.clone(Previous.LastSeen) or nil,
 	SwitchDelay = Previous.SwitchDelay,
 	AttackDelay = Previous.AttackDelay
 }
@@ -23,7 +24,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.8",
+	Version = "2026-12-06.9",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -73,6 +74,13 @@ if Preferences then
 	end
 	if Preferences.Overlay == false then
 		Suite.OverlayEnabled = false
+	end
+	if type(Preferences.LastSeen) == "table" then
+		for Id, Position in Preferences.LastSeen do
+			if typeof(Position) == "Vector3" then
+				Suite.LastSeen[Id] = Position
+			end
+		end
 	end
 	if type(Preferences.SwitchDelay) == "number" and Preferences.SwitchDelay == Preferences.SwitchDelay then
 		Suite.SwitchDelay = math.clamp(Preferences.SwitchDelay, 0, 30)
@@ -1260,6 +1268,9 @@ function Suite.CollectTargets(Self)
 	Ok, Failure = pcall(function()
 		for Model, Record in Self.Enemies do
 			if type(Record.Id) == "string" then
+				if Record.Root then
+					Self.LastSeen[Record.Id] = Record.Root.Position
+				end
 				local Info = Self.EnemyInfo[Record.Id]
 				local Definition = Native.Enemies.get(Record.Id)
 				if Info then
@@ -1389,6 +1400,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	end
 	if Record then
 		Self.WasFarming = true
+		Self.LastFarmedId = Record.Id
 		Self:RequestStream(Record.Root.Position)
 		if not Self:EnsureMotion() then
 			Self.Status = "Waiting for character movement control"
@@ -1403,6 +1415,9 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	if Self.WasFarming then
 		Self.WasFarming = false
 		Self.NextScout = os.clock() + Delay
+		if Self.LastFarmedId then
+			Self.LastVisit[Self.LastFarmedId] = os.clock()
+		end
 	end
 	Self:StopFollowing()
 	if next(Set) == nil then
@@ -1416,14 +1431,21 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	end
 	-- Round robin: go to the selected target that was visited the longest ago.
 	local BestId, BestPosition, BestVisit, BestDistance
+	local Missing = {}
 	for Id in Set do
 		local Info = Self.EnemyInfo[Id]
 		if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
 			local Position
-			local Ok, Zone = pcall(Self.GetZone, Self, {enemy = Id, city = Info.City})
-			if Ok and Zone then
-				Position = Zone.Position
-			else
+			if Info.Boss then
+				Position = Self.LastSeen[Id]
+			end
+			if not Position then
+				local Ok, Zone = pcall(Self.GetZone, Self, {enemy = Id, city = Info.City})
+				if Ok and Zone then
+					Position = Zone.Position
+				end
+			end
+			if not Position then
 				Position = Self.LastSeen[Id]
 			end
 			if Position then
@@ -1435,11 +1457,13 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 					BestVisit = Visit
 					BestDistance = Distance
 				end
+			else
+				table.insert(Missing, tostring(Info.Name))
 			end
 		end
 	end
 	if not BestId then
-		Self.Status = "No known location for the selected " .. Label .. " in this kingdom yet"
+		Self.Status = #Missing > 0 and ("No known location for: " .. table.concat(Missing, ", ") .. ". Walk near them once, then press Refresh mob list.") or ("None of the selected " .. Label .. " are in this kingdom")
 		return nil
 	end
 	local Name = Self.EnemyInfo[BestId] and Self.EnemyInfo[BestId].Name or BestId
