@@ -15,13 +15,15 @@ local Preferences = Previous and {
 	SelectedBosses = type(Previous.SelectedBosses) == "table" and table.clone(Previous.SelectedBosses) or nil,
 	Visible = Previous.WindowVisible,
 	Overlay = Previous.OverlayEnabled,
-	Depth = Previous.Depth or Previous.Height
+	Depth = Previous.Depth or Previous.Height,
+	SwitchDelay = Previous.SwitchDelay,
+	AttackDelay = Previous.AttackDelay
 }
 if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.7",
+	Version = "2026-12-06.8",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -30,6 +32,10 @@ local Suite = {
 	EnemyInfo = {},
 	Switches = {},
 	Controls = {},
+	LastSeen = {},
+	LastVisit = {},
+	SwitchDelay = 3,
+	AttackDelay = 0,
 	WindowVisible = true,
 	OverlayEnabled = true,
 	Depth = 5,
@@ -67,6 +73,12 @@ if Preferences then
 	end
 	if Preferences.Overlay == false then
 		Suite.OverlayEnabled = false
+	end
+	if type(Preferences.SwitchDelay) == "number" and Preferences.SwitchDelay == Preferences.SwitchDelay then
+		Suite.SwitchDelay = math.clamp(Preferences.SwitchDelay, 0, 30)
+	end
+	if type(Preferences.AttackDelay) == "number" and Preferences.AttackDelay == Preferences.AttackDelay then
+		Suite.AttackDelay = math.clamp(Preferences.AttackDelay, 0, 3)
 	end
 	if type(Preferences.Depth) == "number" and Preferences.Depth == Preferences.Depth then
 		Suite.Depth = math.clamp(Preferences.Depth, 1, 50)
@@ -708,7 +720,7 @@ function Suite.Attack(Self, Record, Root, Profile)
 	local Success, Result = pcall(Self.Native.Combat.m1)
 	Self.AttackAim = nil
 	Self.AttackThread = nil
-	Self.NextAttack = os.clock() + Profile.Cooldown
+	Self.NextAttack = os.clock() + Profile.Cooldown + Self.AttackDelay
 	Self.CombatStatus = Success and "Attacking " .. Record.Model.Name or "Combat error: " .. string.sub(tostring(Result), 1, 100)
 	return Success
 end
@@ -1153,17 +1165,20 @@ function Suite.RefreshNow(Self)
 		return
 	end
 	local Mobs, Bosses, Loaded = 0, 0, 0
+	local CurrentRealm = Self.Native.Realm.current()
 	for Id, Info in Self.EnemyInfo do
-		if Info.Boss then
-			Bosses += 1
-		else
-			Mobs += 1
+		if Info.Realm == CurrentRealm then
+			if Info.Boss then
+				Bosses += 1
+			else
+				Mobs += 1
+			end
 		end
 	end
 	for Model in Self.Enemies do
 		Loaded += 1
 	end
-	Self:Notify("Refresh", string.format("Mobs in list: %d | bosses in list: %d | enemies loaded around you: %d%s", Mobs, Bosses, Loaded, Self.TargetsStatus and ("\n" .. Self.TargetsStatus) or ""), 7, Loaded > 0 and "success" or "warn")
+	Self:Notify("Refresh", string.format("This kingdom: %d mobs | %d bosses | enemies loaded around you: %d%s", Mobs, Bosses, Loaded, Self.TargetsStatus and ("\n" .. Self.TargetsStatus) or ""), 7, Loaded > 0 and "success" or "warn")
 end
 
 function Suite.ListLoaded(Self)
@@ -1244,9 +1259,19 @@ function Suite.CollectTargets(Self)
 	end
 	Ok, Failure = pcall(function()
 		for Model, Record in Self.Enemies do
-			if type(Record.Id) == "string" and not Self.EnemyInfo[Record.Id] then
+			if type(Record.Id) == "string" then
+				local Info = Self.EnemyInfo[Record.Id]
 				local Definition = Native.Enemies.get(Record.Id)
-				if Definition then
+				if Info then
+					if Info.Realm == nil then
+						Info.Realm = CurrentRealm
+						Self.TargetsDirty = true
+					end
+					if not Info.Boss and Definition and Self:IsBoss(Definition, Model) then
+						Info.Boss = true
+						Self.TargetsDirty = true
+					end
+				elseif Definition then
 					Self:AddInfo(Record.Id, {
 						Id = Record.Id,
 						Realm = CurrentRealm,
@@ -1273,14 +1298,17 @@ function Suite.PublishTargets(Self)
 	if not Controls.MobList then
 		return
 	end
+	local CurrentRealm = Self.Native.Realm.current()
 	local List = {}
 	for Id, Info in Self.EnemyInfo do
-		table.insert(List, Info)
+		if Info.Realm == CurrentRealm then
+			table.insert(List, Info)
+		end
 	end
 	table.sort(List, function(A, B)
-		local RealmA, RealmB = tostring(A.Realm or "~"), tostring(B.Realm or "~")
-		if RealmA ~= RealmB then
-			return RealmA < RealmB
+		local CityA, CityB = tostring(A.City or "~"), tostring(B.City or "~")
+		if CityA ~= CityB then
+			return CityA < CityB
 		end
 		if A.Level ~= B.Level then
 			return A.Level < B.Level
@@ -1289,24 +1317,36 @@ function Suite.PublishTargets(Self)
 	end)
 	local Mobs, Bosses, All = {}, {}, {}
 	for Index, Info in List do
-		local Label = tostring(Info.Name) .. (Info.City and (" - " .. tostring(Info.City)) or "")
-		local Group = Info.Realm ~= nil and tostring(Info.Realm) or "Other"
+		local Label = tostring(Info.Name)
+		local Group = Info.City and tostring(Info.City) or tostring(Info.Realm)
 		table.insert(Info.Boss and Bosses or Mobs, {Id = Info.Id, Label = Label, Group = Group})
 		table.insert(All, {Id = Info.Id, Label = (Info.Boss and "[Boss] " or "") .. Label, Group = Group})
 	end
 	Controls.MobList:SetItems(Mobs)
 	Controls.BossList:SetItems(Bosses)
 	Controls.TeleportList:SetItems(All)
-	if #All > 0 and not Self.TeleportChoice then
-		Self.TeleportChoice = All[1].Id
-		Controls.TeleportList:SetCurrent(All[1].Id)
+	if #All > 0 then
+		local Found = false
+		for Index, Item in All do
+			if Item.Id == Self.TeleportChoice then
+				Found = true
+			end
+		end
+		if not Found then
+			Self.TeleportChoice = All[1].Id
+			Controls.TeleportList:SetCurrent(All[1].Id)
+		end
 	end
+	Self.PublishedRealm = CurrentRealm
 	Self.TargetsDirty = false
 	Self.TargetsPublished = true
 end
 
 function Suite.RefreshTargets(Self)
 	Self:CollectTargets()
+	if Self.Native.Realm.current() ~= Self.PublishedRealm then
+		Self.TargetsDirty = true
+	end
 	if Self.TargetsDirty or not Self.TargetsPublished then
 		Self:PublishTargets()
 	end
@@ -1316,6 +1356,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
 	local CurrentRealm = Self.Native.Realm.current()
+	local Delay = Self.SwitchDelay
 	local Record = Self.Target
 	local Valid = Record and Set[Record.Id] and Self:ValidEnemy(Record)
 	if not Valid or os.clock() >= (Self.NextTarget or 0) then
@@ -1328,6 +1369,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 				local Candidate = Self:FindEnemy(Self.Root, AttackProfile, Id)
 				if Candidate then
 					Loaded += 1
+					Self.LastSeen[Id] = Candidate.Root.Position
 					local Distance = (Candidate.Root.Position - Self.Root.Position).Magnitude
 					if not Cost or Distance < Cost then
 						Best = Candidate
@@ -1346,6 +1388,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 		Self.NextTarget = os.clock() + 0.4
 	end
 	if Record then
+		Self.WasFarming = true
 		Self:RequestStream(Record.Root.Position)
 		if not Self:EnsureMotion() then
 			Self.Status = "Waiting for character movement control"
@@ -1357,37 +1400,53 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 		Self.Status = string.format("Farming %s / %.1f studs below", Record.Model.Name, Self.Depth)
 		return Record
 	end
+	if Self.WasFarming then
+		Self.WasFarming = false
+		Self.NextScout = os.clock() + Delay
+	end
 	Self:StopFollowing()
 	if next(Set) == nil then
 		Self.Status = "No " .. Label .. " selected. Pick some in the Auto Farm tab."
 		return nil
 	end
-	if os.clock() < (Self.NextScout or 0) then
-		Self.Status = "Waiting for selected " .. Label .. " to spawn"
+	local Remaining = (Self.NextScout or 0) - os.clock()
+	if Remaining > 0 then
+		Self.Status = string.format("Waiting %ds, then moving to the next selected %s", math.ceil(Remaining), Label)
 		return nil
 	end
-	local BestZone, BestCost
+	-- Round robin: go to the selected target that was visited the longest ago.
+	local BestId, BestPosition, BestVisit, BestDistance
 	for Id in Set do
 		local Info = Self.EnemyInfo[Id]
 		if Info and (Info.Realm == nil or Info.Realm == CurrentRealm) then
+			local Position
 			local Ok, Zone = pcall(Self.GetZone, Self, {enemy = Id, city = Info.City})
 			if Ok and Zone then
-				local Score = (Zone.Position - Self.Root.Position).Magnitude + math.max(0, (Self.ZoneVisits[Zone.Id] or 0) - os.clock()) * 20
-				if not BestCost or Score < BestCost then
-					BestZone = Zone
-					BestCost = Score
+				Position = Zone.Position
+			else
+				Position = Self.LastSeen[Id]
+			end
+			if Position then
+				local Visit = Self.LastVisit[Id] or 0
+				local Distance = (Position - Self.Root.Position).Magnitude
+				if not BestId or Visit < BestVisit or Visit == BestVisit and Distance < BestDistance then
+					BestId = Id
+					BestPosition = Position
+					BestVisit = Visit
+					BestDistance = Distance
 				end
 			end
 		end
 	end
-	if not BestZone then
-		Self.Status = "No spawn area found for the selected " .. Label .. " in this kingdom"
+	if not BestId then
+		Self.Status = "No known location for the selected " .. Label .. " in this kingdom yet"
 		return nil
 	end
-	Self.Status = "Checking the next selected spawn area"
-	if Self:Travel(BestZone.Position) then
-		Self.ZoneVisits[BestZone.Id] = os.clock() + 8
-		Self.NextScout = os.clock() + 1
+	local Name = Self.EnemyInfo[BestId] and Self.EnemyInfo[BestId].Name or BestId
+	Self.Status = "Checking " .. tostring(Name)
+	if Self:Travel(BestPosition) then
+		Self.LastVisit[BestId] = os.clock()
+		Self.NextScout = os.clock() + math.max(Delay, 1)
 	end
 	return nil
 end
@@ -1946,6 +2005,7 @@ do
 			local Control = {Value = Default}
 			local function Apply(Value, Silent)
 				Value = math.clamp(math.floor(Value / Step + 0.5) * Step, Min, Max)
+				Value = math.floor(Value * 100 + 0.5) / 100
 				Control.Value = Value
 				Fill.Size = UDim2.fromScale((Value - Min) / (Max - Min), 1)
 				Label.Text = Name .. ": " .. tostring(Value)
@@ -2365,7 +2425,7 @@ do
 		Button(Farm, "Show enemies around me", function()
 			Suite:ListLoaded()
 		end, "Show")
-		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. Targets in other kingdoms are skipped.", 74)
+		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. The lists only show the kingdom you are in and update when you change kingdom.", 74)
 
 		-- Auto Quest
 		Suite.Switches.Quest = Toggle(Quest, "Auto Quest", Suite.Flags.Farm and Suite.Mode == "Quest", function(Value)
@@ -2398,6 +2458,13 @@ do
 		Controls.Overlay = Toggle(Settings, "Show status box", Suite.OverlayEnabled, function(Value)
 			Suite.OverlayEnabled = Value
 		end)
+		Controls.SwitchDelay = Slider(Settings, "Target switch delay (sec)", 0, 30, Suite.SwitchDelay, 0.5, function(Value)
+			Suite.SwitchDelay = Value
+		end)
+		Controls.AttackDelay = Slider(Settings, "Extra attack delay (sec)", 0, 3, Suite.AttackDelay, 0.1, function(Value)
+			Suite.AttackDelay = Value
+		end)
+		Note(Settings, "Switch delay: how long to wait after a kill, and at each spawn area, before moving to the next selected target. Extra attack delay is added between attacks.", 62)
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
