@@ -21,7 +21,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.5",
+	Version = "2026-12-06.6",
 	Flags = {Farm = false, Aura = false, Bosses = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1132,55 +1132,85 @@ function Suite.TeleportNearest(Self, Set, Label)
 	Self:TeleportTarget(BestId)
 end
 
-function Suite.BuildTargets(Self)
-	local Controls = Self.Controls
-	if Self.TargetsBuilt or not Self.NativeReady or not Controls.MobList then
-		return
+function Suite.AddInfo(Self, Id, Info)
+	if not Self.EnemyInfo[Id] then
+		Self.EnemyInfo[Id] = Info
+		Self.TargetsDirty = true
 	end
-	Self.TargetsBuilt = true
+end
+
+function Suite.CollectTargets(Self)
 	local Native = Self.Native
 	local CurrentRealm = Native.Realm.current()
-	for Index, Quest in Native.Quests.all do
-		local Definition = Native.Enemies.get(Quest.enemy)
-		if Definition and not Self.EnemyInfo[Quest.enemy] then
-			local Region = Native.Regions.get(Quest.city)
-			local Realm = Region and Region.realm or Native.World.getCity(Quest.city) and CurrentRealm
-			Self.EnemyInfo[Quest.enemy] = {
-				Id = Quest.enemy,
-				City = Quest.city,
-				Realm = Realm,
-				Boss = Definition.boss == true,
-				Level = Quest.minLevel,
-				Name = Definition.name or Quest.enemy
-			}
-		end
-	end
-	for Index, Zone in Native.Enemies.zones do
-		if not Self.EnemyInfo[Zone.enemy] then
-			local Definition = Native.Enemies.get(Zone.enemy)
-			if Definition then
-				Self.EnemyInfo[Zone.enemy] = {
-					Id = Zone.enemy,
+	local Errors = {}
+	local Ok, Failure = pcall(function()
+		for Index, Quest in Native.Quests.all do
+			local Definition = Native.Enemies.get(Quest.enemy)
+			if Definition and not Self.EnemyInfo[Quest.enemy] then
+				local Region = Native.Regions.get(Quest.city)
+				local Realm = Region and Region.realm or Native.World.getCity(Quest.city) and CurrentRealm
+				Self:AddInfo(Quest.enemy, {
+					Id = Quest.enemy,
+					City = Quest.city,
+					Realm = Realm,
 					Boss = Definition.boss == true,
-					Level = 0,
-					Name = Definition.name or Zone.enemy
-				}
+					Level = Quest.minLevel,
+					Name = Definition.name or Quest.enemy
+				})
 			end
 		end
+	end)
+	if not Ok then
+		table.insert(Errors, "quests: " .. string.sub(tostring(Failure), 1, 60))
 	end
-	for Model, Record in Self.Enemies do
-		if type(Record.Id) == "string" and not Self.EnemyInfo[Record.Id] then
-			local Definition = Native.Enemies.get(Record.Id)
-			if Definition then
-				Self.EnemyInfo[Record.Id] = {
-					Id = Record.Id,
-					Realm = CurrentRealm,
-					Boss = Definition.boss == true,
-					Level = 0,
-					Name = Definition.name or Record.Id
-				}
+	Ok, Failure = pcall(function()
+		for Index, Zone in Native.Enemies.zones do
+			if not Self.EnemyInfo[Zone.enemy] then
+				local Definition = Native.Enemies.get(Zone.enemy)
+				if Definition then
+					Self:AddInfo(Zone.enemy, {
+						Id = Zone.enemy,
+						Boss = Definition.boss == true,
+						Level = 0,
+						Name = Definition.name or Zone.enemy
+					})
+				end
 			end
 		end
+	end)
+	if not Ok then
+		table.insert(Errors, "zones: " .. string.sub(tostring(Failure), 1, 60))
+	end
+	Ok, Failure = pcall(function()
+		for Model, Record in Self.Enemies do
+			if type(Record.Id) == "string" and not Self.EnemyInfo[Record.Id] then
+				local Definition = Native.Enemies.get(Record.Id)
+				if Definition then
+					Self:AddInfo(Record.Id, {
+						Id = Record.Id,
+						Realm = CurrentRealm,
+						Boss = Definition.boss == true,
+						Level = 0,
+						Name = Definition.name or Model.Name
+					})
+				end
+			end
+		end
+	end)
+	if not Ok then
+		table.insert(Errors, "map: " .. string.sub(tostring(Failure), 1, 60))
+	end
+	local Status = #Errors > 0 and ("Could not read " .. table.concat(Errors, "; ")) or nil
+	if Status ~= Self.TargetsStatus then
+		Self.TargetsStatus = Status
+		Self.TargetsDirty = true
+	end
+end
+
+function Suite.PublishTargets(Self)
+	local Controls = Self.Controls
+	if not Controls.MobList then
+		return
 	end
 	local List = {}
 	for Id, Info in Self.EnemyInfo do
@@ -1209,6 +1239,15 @@ function Suite.BuildTargets(Self)
 	if #All > 0 and not Self.TeleportChoice then
 		Self.TeleportChoice = All[1].Id
 		Controls.TeleportList:SetCurrent(All[1].Id)
+	end
+	Self.TargetsDirty = false
+	Self.TargetsPublished = true
+end
+
+function Suite.RefreshTargets(Self)
+	Self:CollectTargets()
+	if Self.TargetsDirty or not Self.TargetsPublished then
+		Self:PublishTargets()
 	end
 end
 
@@ -1320,10 +1359,12 @@ function Suite.Tick(Self)
 		return
 	end
 	Self:TrackWorld()
-	if not Self.TargetsBuilt then
-		local Ok, Result = pcall(Self.BuildTargets, Self)
+	if Self.ForceScan or os.clock() >= (Self.NextScan or 0) then
+		Self.ForceScan = false
+		Self.NextScan = os.clock() + 2
+		local Ok, Result = pcall(Self.RefreshTargets, Self)
 		if not Ok then
-			Self.NativeStatus = "Targets: " .. string.sub(tostring(Result), 1, 100)
+			Self.TargetsStatus = "List error: " .. string.sub(tostring(Result), 1, 100)
 		end
 	end
 	local Character = Player.Character
@@ -1996,7 +2037,7 @@ do
 					New("TextLabel", {
 						Size = UDim2.new(1, -6, 0, 30),
 						BackgroundTransparency = 1,
-						Text = "Nothing to show yet. Waiting for the game to load.",
+						Text = Config.EmptyText and Config.EmptyText() or "Nothing to show yet. Waiting for the game to load.",
 						TextColor3 = Theme.Muted,
 						Font = Enum.Font.Gotham,
 						TextSize = 12,
@@ -2248,15 +2289,18 @@ do
 		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
 			Suite:Activate("Mobs", Value)
 		end)
-		Controls.MobList = Dropdown(Farm, "Select Mob", {Multi = true, Set = Suite.SelectedMobs, Placeholder = "Select Mob", OnChange = function()
+		Controls.MobList = Dropdown(Farm, "Select Mob", {Multi = true, Set = Suite.SelectedMobs, Placeholder = "Select Mob", EmptyText = function() return Suite.TargetsStatus or "No mobs found yet. Walk near some mobs, then press Refresh list." end, OnChange = function()
 			Suite.Target = nil
 		end})
 		Suite.Switches.Bosses = Toggle(Farm, "Auto World Boss", Suite.Flags.Farm and Suite.Mode == "Bosses", function(Value)
 			Suite:Activate("Bosses", Value)
 		end)
-		Controls.BossList = Dropdown(Farm, "Select World Boss", {Multi = true, Set = Suite.SelectedBosses, Placeholder = "Select World Boss", OnChange = function()
+		Controls.BossList = Dropdown(Farm, "Select World Boss", {Multi = true, Set = Suite.SelectedBosses, Placeholder = "Select World Boss", EmptyText = function() return Suite.TargetsStatus or "No bosses found yet. Go near a boss, then press Refresh list." end, OnChange = function()
 			Suite.Target = nil
 		end})
+		Button(Farm, "Refresh mob list", function()
+			Suite.ForceScan = true
+		end, "Refresh")
 		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. Targets in other kingdoms are skipped.", 74)
 
 		-- Auto Quest
