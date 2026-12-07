@@ -29,6 +29,7 @@ local Preferences = Previous and {
 	RaidName = Previous.RaidName,
 	RaidNpcSpot = Previous.RaidNpcSpot,
 	RaidCircleSpot = Previous.RaidCircleSpot,
+	RushDoorSpot = Previous.RushDoorSpot,
 	RaidDepth = Previous.RaidDepth,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
@@ -38,8 +39,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.32",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
+	Version = "2026-12-07.33",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -155,6 +156,9 @@ if Preferences then
 	end
 	if type(Preferences.RaidDepth) == "number" and Preferences.RaidDepth == Preferences.RaidDepth then
 		Suite.RaidDepth = math.clamp(Preferences.RaidDepth, 0, 20)
+	end
+	if typeof(Preferences.RushDoorSpot) == "Vector3" then
+		Suite.RushDoorSpot = Preferences.RushDoorSpot
 	end
 	if typeof(Preferences.RaidCircleSpot) == "Vector3" then
 		Suite.RaidCircleSpot = Preferences.RaidCircleSpot
@@ -600,7 +604,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -1485,6 +1489,9 @@ end
 function Suite.BossRushTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
+	if Self.Flags.RushEnter then
+		return Self:RushAutoTick(Profile, AttackProfile)
+	end
 	local Record = Self:FindRushBoss()
 	if not Record then
 		Self:ScanOutsideEnemies()
@@ -3816,10 +3823,14 @@ end
 function Suite.SaveRaidSettings(Self)
 	local Spot = Self.RaidNpcSpot
 	local Circle = Self.RaidCircleSpot
-	if typeof(Spot) ~= "Vector3" and typeof(Circle) ~= "Vector3" then
+	local Door = Self.RushDoorSpot
+	if typeof(Spot) ~= "Vector3" and typeof(Circle) ~= "Vector3" and typeof(Door) ~= "Vector3" then
 		return
 	end
 	local Data = {}
+	if typeof(Door) == "Vector3" then
+		Data.Door = {Door.X, Door.Y, Door.Z}
+	end
 	if typeof(Spot) == "Vector3" then
 		Data.Spot = {Spot.X, Spot.Y, Spot.Z}
 	end
@@ -3837,7 +3848,7 @@ function Suite.SaveRaidSettings(Self)
 end
 
 function Suite.LoadRaidSettings(Self)
-	if typeof(Self.RaidNpcSpot) == "Vector3" and typeof(Self.RaidCircleSpot) == "Vector3" then
+	if typeof(Self.RaidNpcSpot) == "Vector3" and typeof(Self.RaidCircleSpot) == "Vector3" and typeof(Self.RushDoorSpot) == "Vector3" then
 		return
 	end
 	local Data
@@ -3859,6 +3870,9 @@ function Suite.LoadRaidSettings(Self)
 	end
 	if type(Data) == "table" and type(Data.Spot) == "table" and type(Data.Spot[1]) == "number" and type(Data.Spot[2]) == "number" and type(Data.Spot[3]) == "number" and typeof(Self.RaidNpcSpot) ~= "Vector3" then
 		Self.RaidNpcSpot = Vector3.new(Data.Spot[1], Data.Spot[2], Data.Spot[3])
+	end
+	if type(Data) == "table" and type(Data.Door) == "table" and type(Data.Door[1]) == "number" and type(Data.Door[2]) == "number" and type(Data.Door[3]) == "number" and typeof(Self.RushDoorSpot) ~= "Vector3" then
+		Self.RushDoorSpot = Vector3.new(Data.Door[1], Data.Door[2], Data.Door[3])
 	end
 	if type(Data) == "table" and type(Data.Circle) == "table" and type(Data.Circle[1]) == "number" and type(Data.Circle[2]) == "number" and type(Data.Circle[3]) == "number" and typeof(Self.RaidCircleSpot) ~= "Vector3" then
 		Self.RaidCircleSpot = Vector3.new(Data.Circle[1], Data.Circle[2], Data.Circle[3])
@@ -4050,6 +4064,149 @@ function Suite.RaidFight(Self, AttackProfile)
 	Self.Motion.Profile = AttackProfile
 	Self:MotionStep()
 	return Record
+end
+
+function Suite.HookRush(Self)
+	if Self.RushHooked then
+		return
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("BossRush", true)
+	if not Remote or not Remote:IsA("RemoteEvent") then
+		return
+	end
+	Self.RushHooked = true
+	Self.RushRemote = Remote
+	table.insert(Self.Connections, Remote.OnClientEvent:Connect(function(Kind, A)
+		if Self.Dead then
+			return
+		end
+		if Kind == "menu" and type(A) == "table" then
+			Self.RushMenu = A
+			Self.RushMenuAt = os.clock()
+			Self:DebugLog("rush msg: menu")
+		end
+	end))
+end
+
+function Suite.SaveDoorSpot(Self)
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self:Notify("Boss Rush", "Character is not ready.", 5, "warn")
+		return
+	end
+	Self.RushDoorSpot = Root.Position
+	Self:SaveRaidSettings()
+	Self:Notify("Boss Rush", "Saved this spot as the Gauntlet Spire door.", 5, "success")
+end
+
+-- Highest unlocked chapter in the menu the game sent (the Summit is the last one).
+function Suite.RushChapter(Self)
+	local Best
+	local Menu = Self.RushMenu
+	if Menu and type(Menu.chapters) == "table" then
+		for Index, Chapter in Menu.chapters do
+			if type(Chapter) == "table" and type(Chapter.id) == "number" and Chapter.open ~= false and (not Best or Chapter.id > Best) then
+				Best = Chapter.id
+			end
+		end
+	end
+	return Best or 6
+end
+
+-- Auto Boss Rush: walk to the Gauntlet Spire door, hold the prompt, climb the last chapter, kill the boss, repeat.
+function Suite.RushAutoTick(Self, Profile, AttackProfile)
+	local Now = os.clock()
+	local Root = Self.Root
+	local Inside = Player:GetAttribute("Dungeon") == "BossRush"
+	if Inside then
+		Self.WasInRush = true
+		Self.RushStarting = nil
+		Self.RushMenuAt = nil
+		local Record = Self:RaidFight(AttackProfile)
+		if Record then
+			Self.Status = string.format("Boss Rush: fighting %s (room %s/%s)", Record.Model.Name, tostring(Player:GetAttribute("RushRoom")), tostring(Player:GetAttribute("RushRooms")))
+			return Record
+		end
+		Self:StopFollowing()
+		Self.Status = "Boss Rush: inside, waiting for the boss (" .. tostring(Player:GetAttribute("RushState")) .. ")"
+		return nil
+	end
+	if Self.WasInRush then
+		Self.WasInRush = false
+		Self.Target = nil
+		Self.RushNextStart = Now + 4
+		Self.RushStarting = nil
+		Self.RushMenuAt = nil
+		Self:StopMotion(false)
+		Self.SettleUntil = Now + 2
+		Self.RushRuns = (Self.RushRuns or 0) + 1
+		Self:DebugLog("rush: left the Spire, runs " .. Self.RushRuns)
+	end
+	Self:StopFollowing()
+	Self.Target = nil
+	if Now < (Self.RushNextStart or 0) then
+		Self.Status = string.format("Boss Rush: next climb in %ds (runs %d)", math.ceil(Self.RushNextStart - Now), Self.RushRuns or 0)
+		return nil
+	end
+	local Start = Self.RushStarting
+	if not Start then
+		Start = {At = Now, Fired = 0, Sent = 0}
+		Self.RushStarting = Start
+		Self:DebugLog("rush: starting a new climb")
+	end
+	local Prompt, At = Self:FindKeywordPrompt({"enter the spire"}, Root.Position, 2)
+	if Prompt and At then
+		if not Self.RushDoorSpot or (Self.RushDoorSpot - At).Magnitude > 5 then
+			Self.RushDoorSpot = At
+			Self:SaveRaidSettings()
+		end
+	else
+		At = Self.RushDoorSpot
+		if typeof(At) ~= "Vector3" then
+			At = Self:FindNamedPosition("gauntletspire")
+		end
+	end
+	if typeof(At) ~= "Vector3" then
+		Start.At = Now
+		Self.Status = "Boss Rush: cannot find the Gauntlet Spire door. Stand at the door and press Save door spot here."
+		return nil
+	end
+	local Range = Prompt and math.max(3, math.min(Prompt.MaxActivationDistance - 2, 10)) or 8
+	if (At - Root.Position).Magnitude > Range then
+		Start.At = Now
+		Self.Status = "Boss Rush: going to the Gauntlet Spire door"
+		Self:Travel(At, true)
+		return nil
+	end
+	Self:StopMotion(false)
+	if Now - Start.At > 60 then
+		Self.RushStarting = nil
+		Self.RushNextStart = Now + 10
+		Self:Notify("Boss Rush", "The climb did not start. Turn on the debug log and send it to me.", 8, "warn")
+		return nil
+	end
+	-- The floor menu is open: climb the last chapter.
+	if Self.RushMenuAt and Now - Self.RushMenuAt < 30 then
+		if Now - Start.Sent >= 3 and Self.RushRemote then
+			Start.Sent = Now
+			local Chapter = Self:RushChapter()
+			Self:DebugLog("rush: sending start chapter " .. Chapter)
+			pcall(function()
+				Self.RushRemote:FireServer("start", Chapter, false)
+			end)
+		end
+		Self.Status = "Boss Rush: climbing the Summit"
+		return nil
+	end
+	if Prompt and Now - Start.Fired >= 5 then
+		Start.Fired = Now
+		FirePrompt(Prompt)
+		Self:DebugLog("rush: held the door prompt")
+	end
+	Self.Status = "Boss Rush: waiting for the floor menu"
+	return nil
 end
 
 function Suite.RaidProperName(Self)
@@ -4440,6 +4597,7 @@ function Suite.Tick(Self)
 	end
 	Self:TrackWorld()
 	Self:HookRaid()
+	Self:HookRush()
 	if Self.ForceScan or os.clock() >= (Self.NextScan or 0) then
 		Self.ForceScan = false
 		Self.NextScan = os.clock() + 2
@@ -4478,7 +4636,7 @@ function Suite.Tick(Self)
 		Self.SettleUntil = os.clock() + 2.5
 	end
 	Self.WasWarping = Warping
-	local RaidBusy = Self.Mode == "Raid" and Self.Flags.Farm and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)
+	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter))
 	local Reason
 	if GuiService.MenuIsOpen then
 		Reason = "Roblox menu is open"
@@ -4497,7 +4655,7 @@ function Suite.Tick(Self)
 	end
 	Self.Paused = Reason ~= nil
 	Self.PauseReason = Reason
-	if not (Pending and Pending.Authorized) and not (Self.Mode == "Raid" and Self.Flags.Farm) then
+	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush") and Self.Flags.Farm) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
 				Self.Paused = true
@@ -4552,7 +4710,7 @@ function Suite.Tick(Self)
 	end
 	local Target
 	Self.Debug = nil
-	Self.LooseEnemies = Self.Flags.Farm and Self.Mode == "Raid"
+	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush")
 	if Self.Flags.Farm then
 		if Self.Mode == "Mobs" then
 			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
@@ -5595,13 +5753,20 @@ do
 		Suite.Switches.BossRush = Toggle(Rush, "Boss Rush", Suite.Flags.Farm and Suite.Mode == "BossRush", function(Value)
 			Suite:Activate("BossRush", Value)
 		end)
+		Controls.RushEnter = Toggle(Rush, "Auto enter the Gauntlet Spire (climb the Summit, repeat)", Suite.Flags.RushEnter, function(Value)
+			Suite:Set("RushEnter", Value)
+		end)
+		Button(Rush, "Save door spot here (stand at the Spire door)", function()
+			Suite:SaveDoorSpot()
+		end, "Save")
 		Controls.RushList = Dropdown(Rush, "Dungeon bosses", {Multi = true, Set = Suite.SelectedRush, Placeholder = "Auto-detect dungeon bosses", EmptyText = function() return Suite.TargetsStatus or "No bosses known yet. Enter the dungeon, then press Refresh list." end, OnChange = function()
 			Suite.Target = nil
 		end})
 		Button(Rush, "Refresh boss list", function()
 			Suite:RefreshNow()
 		end, "Refresh")
-		Note(Rush, "Only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
+		Note(Rush, "Auto enter: walks to the Gauntlet Spire door, holds the prompt, climbs the highest unlocked chapter (the Summit), kills the boss, and starts again once the game sends you out. Turn it off to use the old mode that only attacks a boss when you are already inside.", 86)
+		Note(Rush, "Old mode: only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 		-- Auto Raid
 		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
 			Suite:Activate("Raid", Value)
