@@ -30,7 +30,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.20",
+	Version = "2026-12-06.21",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -589,6 +589,10 @@ function Suite.Destroy(Self)
 	table.clear(Self.Enemies)
 	if Self.AimAdapter and Self.Native.Combat and Self.Native.Combat.aim == Self.AimAdapter then
 		Self.Native.Combat.aim = Self.OriginalAim
+	end
+	Self.Spying = false
+	for Index, Connection in Self.SpyConnections or {} do
+		Connection:Disconnect()
 	end
 	if Self.TargetsSaveDirty then
 		pcall(Self.SaveKnownTargets, Self)
@@ -1747,7 +1751,7 @@ function Suite.EntranceWordNow(Self)
 	local Text = Self.EntranceInput and Self.EntranceInput:Get() or ""
 	Text = string.lower(string.match(Text, "^%s*(.-)%s*$") or "")
 	if Text == "" then
-		return "starwell"
+		return "starless"
 	end
 	return Text
 end
@@ -1882,30 +1886,25 @@ function Suite.StarwellTick(Self, Profile, AttackProfile)
 		Self.SW = SW
 		Self:StarwellReset()
 	end
-	-- The game moved us far away on its own: we entered or left the dungeon.
-	local Position = Self.Root.Position
-	local Jump = (Position - SW.Last).Magnitude
-	SW.Last = Position
-	if Jump > 200 then
-		local Own = Self.OwnMovePosition ~= nil and Now - (Self.OwnMoveTime or 0) < 2 and (Position - Self.OwnMovePosition).Magnitude < 60
-		if not Own then
-			if SW.Phase == "Enter" and SW.EnterAt > 0 and Now - SW.EnterAt < 40 then
-				SW.Phase = "Inside"
-				SW.IdleSince = nil
-				SW.ExitTries = 0
-				SW.EnterTries = 0
-				SW.LeaveAt = 0
-				Self:StarwellReset()
-				Self:Notify("Starwell", "Entered the dungeon. Clearing it...", 5, "success")
-			elseif SW.Phase == "Inside" then
-				SW.Phase = "Enter"
-				SW.Runs += 1
-				SW.EnterAt = 0
-				SW.IdleSince = nil
-				Self:StarwellReset()
-				Self:Notify("Starwell", "Run " .. SW.Runs .. " finished. Going back in...", 5, "success")
-			end
-		end
+	-- The game sets the Dungeon attribute while you are inside a dungeon.
+	local Dungeon = Player:GetAttribute("Dungeon")
+	local Inside = type(Dungeon) == "string" and Dungeon ~= ""
+	if Inside and SW.Phase == "Enter" then
+		SW.Phase = "Inside"
+		SW.InsideAt = Now
+		SW.IdleSince = nil
+		SW.ExitTries = 0
+		SW.EnterTries = 0
+		SW.LeaveAt = 0
+		Self:StarwellReset()
+		Self:Notify("Starwell", "Inside " .. Dungeon .. ". Clearing it...", 5, "success")
+	elseif not Inside and SW.Phase == "Inside" and Now - (SW.InsideAt or Now) > 5 then
+		SW.Phase = "Enter"
+		SW.Runs += 1
+		SW.EnterAt = 0
+		SW.IdleSince = nil
+		Self:StarwellReset()
+		Self:Notify("Starwell", "Run " .. SW.Runs .. " finished. Going back in...", 5, "success")
 	end
 
 	if SW.Phase == "Enter" then
@@ -1980,13 +1979,38 @@ function Suite.StarwellTick(Self, Profile, AttackProfile)
 	return Target
 end
 
--- Collects everything that could describe the dungeon and copies it to your clipboard.
+-- Compact dungeon report, kept under about 6000 characters so it fits in one chat message.
+Suite.ScanModules = {"DungeonEntrances", "Dungeons", "DungeonPlans", "DungeonTypes", "DungeonFoes", "StoryDungeons"}
+
 function Suite.ScanDungeon(Self)
-	local Lines = {}
+	local Lines, Size = {}, 0
 	local function Add(Text)
-		if #Lines < 500 then
-			table.insert(Lines, Text)
+		Text = string.sub(tostring(Text), 1, 170)
+		if Size + #Text > 6000 then
+			if Size < 6000 then
+				Size = 6000
+				table.insert(Lines, "[report cut here to fit one message]")
+			end
+			return
 		end
+		Size += #Text + 1
+		table.insert(Lines, Text)
+	end
+	local function Norm(Text)
+		return string.lower(string.gsub(tostring(Text), "[^%w]", ""))
+	end
+	local function Brief(Value)
+		if type(Value) == "table" then
+			local Names, Count = {}, 0
+			for Key in Value do
+				Count += 1
+				if Count <= 8 then
+					table.insert(Names, tostring(Key))
+				end
+			end
+			return "{" .. Count .. ": " .. table.concat(Names, ",") .. (Count > 8 and ",..." or "") .. "}"
+		end
+		return tostring(Value)
 	end
 	local function Full(Object)
 		local Ok, Name = pcall(Object.GetFullName, Object)
@@ -1996,122 +2020,94 @@ function Suite.ScanDungeon(Self)
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	Add("=== Clover scan v" .. tostring(Self.Version) .. " ===")
 	if Root then
-		Add(string.format("Position %.0f, %.0f, %.0f", Root.Position.X, Root.Position.Y, Root.Position.Z))
+		Add(string.format("Position %.0f, %.0f, %.0f   Realm %s", Root.Position.X, Root.Position.Y, Root.Position.Z, Self.NativeReady and tostring(Self.Native.Realm.current()) or "?"))
 	end
-	if Self.NativeReady then
-		Add("Realm: " .. tostring(Self.Native.Realm.current()))
+	for Index, Key in {"Dungeon", "WarpName", "WarpId", "WarpTo", "Warping", "InSafeZone"} do
+		Add(Key .. " = " .. tostring(Player:GetAttribute(Key)))
 	end
-	Add("--- Player attributes ---")
-	for Key, Value in Player:GetAttributes() do
-		Add(tostring(Key) .. " = " .. tostring(Value))
-	end
-	Add("--- ReplicatedStorage names with dungeon words ---")
-	local Count = 0
-	for Index, Object in ReplicatedStorage:GetDescendants() do
-		if Count < 60 and Self:HasWord(Object.Name, Self.ScanWords) then
-			Count += 1
-			Add(Object.ClassName .. "  " .. Full(Object))
-		end
-	end
-	Add("--- Remotes ---")
-	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
-	if Remotes then
-		for Index, Object in Remotes:GetChildren() do
-			Add(Object.ClassName .. "  " .. Object.Name)
-		end
-	end
-	Add("--- Shared.Data modules ---")
+
+	-- 1. what the game's dungeon data says about the Starless Well
+	Add("--- dungeon data that mentions starless ---")
 	local Shared = ReplicatedStorage:FindFirstChild("Shared")
 	local Data = Shared and Shared:FindFirstChild("Data")
-	if Data then
-		local Names = {}
-		for Index, Object in Data:GetChildren() do
-			table.insert(Names, Object.Name)
-		end
-		Add(table.concat(Names, ", "))
-		for Index, Object in Data:GetChildren() do
-			if Object:IsA("ModuleScript") and Self:HasWord(Object.Name, {"dungeon", "raid", "instance", "starwell"}) then
-				Add("--- contents of " .. Object.Name .. " ---")
-				local Ok, Result = pcall(require, Object)
-				if Ok and type(Result) == "table" then
-					local function Dump(Value, Depth, Prefix)
-						local Shown = 0
-						for Key, Item in Value do
-							Shown += 1
-							if Shown > 30 then
-								Add(Prefix .. "...")
-								break
-							end
+	local Matches = 0
+	for Index, Name in Self.ScanModules do
+		local Module = Data and Data:FindFirstChild(Name)
+		if Module and Module:IsA("ModuleScript") then
+			local Ok, Result = pcall(require, Module)
+			if Ok and type(Result) == "table" then
+				Add("[" .. Name .. "] " .. Brief(Result))
+				local Seen = {}
+				local function Search(Value, Path, Depth)
+					if Matches >= 25 or Depth > 6 or Seen[Value] then
+						return
+					end
+					Seen[Value] = true
+					for Key, Item in Value do
+						local Here = Path .. "." .. tostring(Key)
+						local Hit = string.find(Norm(Key), "starless", 1, true) or (type(Item) == "string" and string.find(Norm(Item), "starless", 1, true))
+						if Hit then
+							Matches += 1
 							if type(Item) == "table" then
-								Add(Prefix .. tostring(Key) .. " = {")
-								if Depth < 2 then
-									Dump(Item, Depth + 1, Prefix .. "  ")
+								Add(Name .. Here .. " = {")
+								local Shown = 0
+								for Key2, Item2 in Item do
+									Shown += 1
+									if Shown > 16 then
+										Add("   ...")
+										break
+									end
+									Add("   " .. tostring(Key2) .. " = " .. Brief(Item2))
 								end
 							else
-								Add(Prefix .. tostring(Key) .. " = " .. tostring(Item))
+								Add(Name .. Here .. " = " .. Brief(Item))
 							end
+						elseif type(Item) == "table" then
+							Search(Item, Here, Depth + 1)
 						end
 					end
-					Dump(Result, 0, "")
-				else
-					Add("could not read it: " .. tostring(Result))
 				end
+				Search(Result, "", 0)
 			end
 		end
 	end
-	Add("--- Workspace: dungeon words, plus every prompt within 80 studs ---")
+	local V2 = Shared and Shared:FindFirstChild("DungeonsV2")
+	if V2 and V2:IsA("ModuleScript") then
+		local Ok, Result = pcall(require, V2)
+		if Ok and type(Result) == "table" then
+			Add("[DungeonsV2] " .. Brief(Result))
+		end
+	end
+
+	-- 2. what is around you
+	Add("--- prompts within 100 studs ---")
 	local Found = 0
 	for Index, Object in workspace:GetDescendants() do
-		if Found < 80 then
-			local Line
-			if Object:IsA("ProximityPrompt") then
-				local At = PromptPosition(Object)
-				local Distance = (At and Root) and (At - Root.Position).Magnitude or math.huge
-				local Hit = Self:HasWord(tostring(Object.ActionText) .. " " .. tostring(Object.ObjectText) .. " " .. Full(Object), Self.ScanWords)
-				if Hit or Distance <= 80 then
-					Line = string.format("PROMPT action=%q object=%q dist=%s  %s", Object.ActionText, Object.ObjectText, Distance == math.huge and "?" or string.format("%.0f", Distance), Full(Object))
-				end
-			elseif (Object:IsA("Model") or Object:IsA("BasePart")) and Self:HasWord(Object.Name, Self.ScanWords) then
-				Line = Object.ClassName .. "  " .. Full(Object)
-			end
-			if Line then
+		if Found < 25 and Object:IsA("ProximityPrompt") then
+			local At = PromptPosition(Object)
+			if At and Root and (At - Root.Position).Magnitude <= 100 then
 				Found += 1
-				Add(Line)
+				Add(string.format("action=%q object=%q d=%.0f %s", Object.ActionText, Object.ObjectText, (At - Root.Position).Magnitude, Full(Object)))
 			end
 		end
 	end
-	Add("--- On-screen text with dungeon words ---")
+	Add("--- on-screen text (hints, objectives) ---")
 	local Gui = Player:FindFirstChildOfClass("PlayerGui")
 	local Shown = 0
 	if Gui then
 		for Index, Object in Gui:GetDescendants() do
-			if Shown < 40 and (Object:IsA("TextLabel") or Object:IsA("TextButton")) and Object.Text ~= "" and EffectivelyVisible(Object) and Self:HasWord(Object.Text, Self.ScanWords) then
+			if Shown < 18 and Object:IsA("TextLabel") and #Object.Text >= 14 and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
 				Shown += 1
-				Add(Object.ClassName .. " \"" .. string.sub(Object.Text, 1, 60) .. "\"  " .. Full(Object))
+				Add(string.sub(Object.Text, 1, 110) .. "   <" .. Object.Parent.Name .. "." .. Object.Name .. ">")
 			end
 		end
 	end
-	Add("--- Hints the script reads ---")
-	Self.NextHintScan = 0
-	for Index, Text in Self:ReadHints() do
-		Add(Text)
-	end
-	Add("--- Longer visible on-screen text (to find hints) ---")
-	local Long = 0
-	if Gui then
-		for Index, Object in Gui:GetDescendants() do
-			if Long < 30 and Object:IsA("TextLabel") and #Object.Text >= 20 and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
-				Long += 1
-				Add("\"" .. string.sub(Object.Text, 1, 120) .. "\"  " .. Full(Object))
-			end
-		end
-	end
-	Add("--- Enemies loaded ---")
+	Add("--- enemies loaded ---")
 	local Listed = 0
 	for Model, Record in Self.Enemies do
-		if Listed < 15 then
+		if Listed < 8 then
 			Listed += 1
-			Add(Model.Name .. " [" .. tostring(Record.Id) .. "] " .. Full(Model))
+			Add(Model.Name .. " [" .. tostring(Record.Id) .. "]")
 		end
 	end
 	local Report = table.concat(Lines, "\n")
@@ -2125,6 +2121,154 @@ function Suite.ScanDungeon(Self)
 		pcall(writefile, "CloverAdventure/dungeon_scan.txt", Report)
 	end
 	Self:Notify("Scan", (Copied and "Report copied to your clipboard. Paste it into the chat." or "Report printed to the console (and saved in CloverAdventure/dungeon_scan.txt).") .. " " .. #Lines .. " lines.", 9, "success")
+end
+
+-- Remote spy: records what the game sends and receives for the dungeon, so the steps can be copied exactly.
+Suite.SpyNames = {"Dungeon", "DungeonV2", "DungeonWarning", "Party", "Raid", "BossRush", "Travel", "Region", "Chest", "Story", "Dialog", "Townsfolk"}
+Suite.SpyLog = {}
+
+function Suite.Serialize(Self, Value, Depth)
+	Depth = Depth or 0
+	local Kind = typeof(Value)
+	if Kind == "string" then
+		return string.format("%q", string.sub(Value, 1, 60))
+	end
+	if Kind == "table" then
+		if Depth >= 3 then
+			return "{...}"
+		end
+		local Parts, Count = {}, 0
+		for Key, Item in Value do
+			Count += 1
+			if Count > 10 then
+				table.insert(Parts, "...")
+				break
+			end
+			table.insert(Parts, tostring(Key) .. "=" .. Self:Serialize(Item, Depth + 1))
+		end
+		return "{" .. table.concat(Parts, ", ") .. "}"
+	end
+	if Kind == "Instance" then
+		local Ok, Name = pcall(Value.GetFullName, Value)
+		return "Instance(" .. (Ok and Name or Value.Name) .. ")"
+	end
+	return tostring(Value)
+end
+
+function Suite.SerializeArgs(Self, ...)
+	local Args = table.pack(...)
+	local Parts = {}
+	for Index = 1, Args.n do
+		table.insert(Parts, Self:Serialize(Args[Index]))
+	end
+	return table.concat(Parts, " | ")
+end
+
+function Suite.SpyAdd(Self, Text)
+	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 220))
+	if #Self.SpyLog > 400 then
+		table.remove(Self.SpyLog, 1)
+	end
+end
+
+function Suite.SpyHook(Self)
+	if Environment.CloverSpyHooked then
+		return true
+	end
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+		return false
+	end
+	local Wrap = newcclosure or function(Function)
+		return Function
+	end
+	local Ok = pcall(function()
+		local Old
+		Old = hookmetamethod(game, "__namecall", Wrap(function(Object, ...)
+			local Method = getnamecallmethod()
+			local Current = Environment.CloverSuite
+			if Current and Current.Spying and (Method == "FireServer" or Method == "InvokeServer") then
+				local Args = table.pack(...)
+				pcall(function()
+					if typeof(Object) == "Instance" and Current.SpySet[Object.Name] and Object.Parent and Object.Parent.Name == "Remotes" then
+						Current:SpyAdd("-> " .. Object.Name .. ":" .. Method .. "  " .. Current:SerializeArgs(table.unpack(Args, 1, Args.n)))
+					end
+				end)
+			end
+			return Old(Object, ...)
+		end))
+	end)
+	if Ok then
+		Environment.CloverSpyHooked = true
+	end
+	return Ok
+end
+
+function Suite.SpyStart(Self)
+	if Self.Spying then
+		return
+	end
+	Self.Spying = true
+	Self.SpyBegan = os.clock()
+	Self.SpyConnections = {}
+	Self.SpySet = {}
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	for Index, Name in Self.SpyNames do
+		Self.SpySet[Name] = true
+		local Remote = Remotes and Remotes:FindFirstChild(Name)
+		if Remote and Remote:IsA("RemoteEvent") then
+			table.insert(Self.SpyConnections, Remote.OnClientEvent:Connect(function(...)
+				Self:SpyAdd("<- " .. Name .. "  " .. Self:SerializeArgs(...))
+			end))
+		end
+	end
+	table.insert(Self.SpyConnections, Player.AttributeChanged:Connect(function(Name)
+		if Name ~= "Mana" and Name ~= "PlaytimeSecs" and Name ~= "SG_Prestreams" and Name ~= "UnionReadyAt" then
+			Self:SpyAdd("attr " .. Name .. " = " .. tostring(Player:GetAttribute(Name)))
+		end
+	end))
+	local Hooked = Self:SpyHook()
+	Self:SpyAdd("spy started" .. (Hooked and "" or " (this executor cannot log what the game sends, only what it receives)"))
+	Self:Notify("Spy", "Recording. Now enter The Starless Well the normal way, clear a room, then press Copy spy log." .. (Hooked and "" or "\nOutgoing calls cannot be logged here."), 9, Hooked and "success" or "warn")
+end
+
+function Suite.SpyStop(Self)
+	Self.Spying = false
+	for Index, Connection in Self.SpyConnections or {} do
+		Connection:Disconnect()
+	end
+	Self.SpyConnections = {}
+end
+
+function Suite.SpyCopy(Self)
+	local Log = Self.SpyLog
+	if #Log == 0 then
+		Self:Notify("Spy", "The log is empty. Press Start, then do the dungeon steps by hand.", 6, "warn")
+		return
+	end
+	local Picked, Size = {}, 0
+	for Index = #Log, 1, -1 do
+		Size += #Log[Index] + 1
+		if Size > 6000 then
+			break
+		end
+		table.insert(Picked, 1, Log[Index])
+	end
+	local Text = table.concat(Picked, "\n")
+	print(Text)
+	local Clip = setclipboard or toclipboard
+	local Copied = false
+	if type(Clip) == "function" then
+		Copied = pcall(Clip, Text)
+	end
+	if Self:ConfigPrepare() then
+		pcall(writefile, "CloverAdventure/spy_log.txt", table.concat(Log, "\n"))
+	end
+	Self:Notify("Spy", (Copied and "Last part of the log copied. Paste it into the chat." or "Log printed to the console (full copy in CloverAdventure/spy_log.txt).") .. " " .. #Picked .. " of " .. #Log .. " lines.", 8, "success")
+end
+
+function Suite.SpyClear(Self)
+	table.clear(Self.SpyLog)
+	Self:Notify("Spy", "Log cleared.", 3, "success")
 end
 
 -- Dungeon hints: the dungeon shows tips on screen. Prompts that match the hint words are used first.
@@ -4515,11 +4659,11 @@ do
 		end, "Refresh")
 		Note(Rush, "Only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 		-- Dungeon
-		Suite.Switches.Starwell = Toggle(Dungeon, "Starwell auto farm (enter, clear, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Starwell", function(Value)
+		Suite.Switches.Starwell = Toggle(Dungeon, "Starless Well auto farm (enter, clear, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Starwell", function(Value)
 			Suite:Activate("Starwell", Value)
 		end)
-		Suite.EntranceInput = TextInput(Dungeon, "Entrance keyword", "starwell")
-		Suite.EntranceInput:Set("starwell")
+		Suite.EntranceInput = TextInput(Dungeon, "Entrance keyword", "starless")
+		Suite.EntranceInput:Set("starless")
 		Controls.StarwellDelay = Slider(Dungeon, "Wait after clearing (sec)", 3, 30, Suite.StarwellDelay, 1, function(Value)
 			Suite.StarwellDelay = Value
 		end)
@@ -4541,6 +4685,26 @@ do
 		Button(Dungeon, "Scan for dungeon info (copies report)", function()
 			Suite:ScanDungeon()
 		end, "Scan")
+		local SpyButton
+		SpyButton = Button(Dungeon, "Remote spy: record what the game does", function()
+			if Suite.Spying then
+				Suite:SpyStop()
+				SpyButton.Text = "Start"
+				SpyButton.BackgroundColor3 = Theme.Pill
+				Suite:Notify("Spy", "Stopped.", 3, "success")
+			else
+				Suite:SpyStart()
+				SpyButton.Text = "Stop"
+				SpyButton.BackgroundColor3 = Theme.Danger
+			end
+		end, "Start")
+		Button(Dungeon, "Copy spy log", function()
+			Suite:SpyCopy()
+		end, "Copy")
+		Button(Dungeon, "Clear spy log", function()
+			Suite:SpyClear()
+		end, "Clear")
+		Note(Dungeon, "To teach me how the dungeon works: press Remote spy Start, leave the dungeon, then go in through the normal entrance by hand, clear a room and finish it. Press Copy spy log and paste it here. Then press Scan once inside and paste that too.", 98)
 		Note(Dungeon, "Auto dungeon fights every enemy (bosses last), opens chests, then uses the levers, oil, lamps and doors it finds, trying the ones that match the on-screen hint first and going to places the hint names (chasm, altar ...). Starwell auto farm does the same and also enters from Heart, leaves when cleared and repeats. Show the hints checks what hint text it reads.", 122)
 
 		-- Movement / TP
