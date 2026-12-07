@@ -25,6 +25,7 @@ local Preferences = Previous and {
 	SkillInterval = Previous.SkillInterval,
 	WatchTimeout = Previous.WatchTimeout,
 	TravelSpeed = Previous.TravelSpeed,
+	AfkMethod = Previous.AfkMethod,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -33,7 +34,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.23",
+	Version = "2026-12-06.24",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -56,6 +57,7 @@ local Suite = {
 	SkillIndex = 1,
 	WatchTimeout = 10,
 	TravelSpeed = 120,
+	AfkMethod = "Auto",
 	BossDebug = false,
 	DebugCounts = {},
 	SettleUntil = 0,
@@ -138,6 +140,9 @@ if Preferences then
 	end
 	if type(Preferences.SkillInterval) == "number" and Preferences.SkillInterval == Preferences.SkillInterval then
 		Suite.SkillInterval = math.clamp(Preferences.SkillInterval, 0.05, 1)
+	end
+	if Preferences.AfkMethod == "Auto" or Preferences.AfkMethod == "Touch" or Preferences.AfkMethod == "Mouse" then
+		Suite.AfkMethod = Preferences.AfkMethod
 	end
 	if type(Preferences.TravelSpeed) == "number" and Preferences.TravelSpeed == Preferences.TravelSpeed then
 		Suite.TravelSpeed = math.clamp(Preferences.TravelSpeed, 0, 400)
@@ -3621,19 +3626,47 @@ function Suite.ConfigApply(Self, Data)
 end
 
 -- Anti AFK: Roblox kicks you after 20 minutes without input, so we send a tiny input before that.
+-- Which fake input the anti-AFK uses. A phone must get touch input: a mouse click or key press makes
+-- the game think you switched to a PC and flip the interface.
+function Suite.AntiAfkMethod(Self)
+	local Choice = Self.AfkMethod
+	if Choice == "Touch" or Choice == "Mouse" then
+		return Choice
+	end
+	return (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and "Touch" or "Mouse"
+end
+
 function Suite.AntiAfkPing(Self)
-	local Ok = pcall(function()
-		local User = game:GetService("VirtualUser")
-		User:CaptureController()
-		User:ClickButton2(Vector2.new(0, 0))
-	end)
-	if not Ok then
+	local Ok = false
+	if Self:AntiAfkMethod() == "Touch" then
+		-- A tiny tap in the bottom-left corner (the thumbstick area), sent as touch input.
+		local Camera = workspace.CurrentCamera
+		local View = Camera and Camera.ViewportSize or Vector2.new(800, 400)
+		local X, Y = View.X * 0.06, View.Y * 0.88
+		TouchCounter += 1
+		local Id = TouchCounter
 		Ok = WithIdentity(function()
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-			task.delay(0.05, function()
-				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-			end)
+			VirtualInputManager:SendTouchEvent(Id, 0, X, Y)
 		end)
+		if Ok then
+			task.delay(0.08, WithIdentity, function()
+				VirtualInputManager:SendTouchEvent(Id, 2, X, Y)
+			end)
+		end
+	else
+		Ok = pcall(function()
+			local User = game:GetService("VirtualUser")
+			User:CaptureController()
+			User:ClickButton2(Vector2.new(0, 0))
+		end)
+		if not Ok then
+			Ok = WithIdentity(function()
+				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+				task.delay(0.05, function()
+					VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+				end)
+			end)
+		end
 	end
 	if Ok then
 		Self.AfkPings = (Self.AfkPings or 0) + 1
@@ -3648,13 +3681,14 @@ function Suite.AntiAfkStep(Self)
 	end
 	local Now = os.clock()
 	if Now >= (Self.NextAfkPing or 0) then
-		Self.NextAfkPing = Now + 240
+		Self.NextAfkPing = Now + 300
 		Self:AntiAfkPing()
 	end
 end
 
+-- The game reports you as idle: answer once, not on every report.
 table.insert(Suite.Connections, Player.Idled:Connect(function()
-	if not Suite.Dead and Suite.Flags.AntiAfk then
+	if not Suite.Dead and Suite.Flags.AntiAfk and os.clock() - (Suite.LastAfkPing or -1000) > 90 then
 		Suite:AntiAfkPing()
 	end
 end))
@@ -5010,9 +5044,21 @@ do
 		Controls.AntiAfk = Toggle(Settings, "Anti-AFK (stops the 20 minute idle disconnect)", Suite.Flags.AntiAfk, function(Value)
 			Suite:Set("AntiAfk", Value)
 		end)
+		Controls.AfkMethod = Dropdown(Settings, "Anti-AFK input", {
+			Placeholder = "Anti-AFK input",
+			Current = Suite.AfkMethod,
+			OnSelect = function(Id)
+				Suite.AfkMethod = Id
+			end
+		})
+		Controls.AfkMethod:SetItems({
+			{Id = "Auto", Label = "Auto (touch on phone, mouse on PC)"},
+			{Id = "Touch", Label = "Touch tap (keeps the mobile interface)"},
+			{Id = "Mouse", Label = "Mouse click (PC)"}
+		})
 		Button(Settings, "Test anti-AFK now", function()
 			if Suite:AntiAfkPing() then
-				Suite:Notify("Anti-AFK", string.format("Input sent. It has sent %d so far and also sends one every 4 minutes.", Suite.AfkPings or 0), 6, "success")
+				Suite:Notify("Anti-AFK", string.format("Input sent. It has sent %d so far and also sends one every 5 minutes.", Suite.AfkPings or 0), 6, "success")
 			else
 				Suite:Notify("Anti-AFK", "Your executor blocked the fake input. Anti-AFK may not work here.", 7, "error")
 			end
