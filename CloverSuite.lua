@@ -30,8 +30,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.19",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true},
+	Version = "2026-12-06.20",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -531,7 +531,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -3399,6 +3399,45 @@ function Suite.ConfigApply(Self, Data)
 	Self.Target = nil
 end
 
+-- Anti AFK: Roblox kicks you after 20 minutes without input, so we send a tiny input before that.
+function Suite.AntiAfkPing(Self)
+	local Ok = pcall(function()
+		local User = game:GetService("VirtualUser")
+		User:CaptureController()
+		User:ClickButton2(Vector2.new(0, 0))
+	end)
+	if not Ok then
+		Ok = WithIdentity(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+			task.delay(0.05, function()
+				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+			end)
+		end)
+	end
+	if Ok then
+		Self.AfkPings = (Self.AfkPings or 0) + 1
+		Self.LastAfkPing = os.clock()
+	end
+	return Ok
+end
+
+function Suite.AntiAfkStep(Self)
+	if not Self.Flags.AntiAfk then
+		return
+	end
+	local Now = os.clock()
+	if Now >= (Self.NextAfkPing or 0) then
+		Self.NextAfkPing = Now + 240
+		Self:AntiAfkPing()
+	end
+end
+
+table.insert(Suite.Connections, Player.Idled:Connect(function()
+	if not Suite.Dead and Suite.Flags.AntiAfk then
+		Suite:AntiAfkPing()
+	end
+end))
+
 function Suite.UpdateStatus(Self)
 	local Button = Self.FarmButton
 	if Button and Button.Parent then
@@ -4523,6 +4562,16 @@ do
 		Note(Travel, "Turn the farm off first. While it is running it moves your character itself.", 44)
 
 		-- Settings
+		Controls.AntiAfk = Toggle(Settings, "Anti-AFK (stops the 20 minute idle disconnect)", Suite.Flags.AntiAfk, function(Value)
+			Suite:Set("AntiAfk", Value)
+		end)
+		Button(Settings, "Test anti-AFK now", function()
+			if Suite:AntiAfkPing() then
+				Suite:Notify("Anti-AFK", string.format("Input sent. It has sent %d so far and also sends one every 4 minutes.", Suite.AfkPings or 0), 6, "success")
+			else
+				Suite:Notify("Anti-AFK", "Your executor blocked the fake input. Anti-AFK may not work here.", 7, "error")
+			end
+		end, "Test")
 		Controls.Overlay = Toggle(Settings, "Show status box", Suite.OverlayEnabled, function(Value)
 			Suite.OverlayEnabled = Value
 		end)
@@ -4786,6 +4835,7 @@ task.spawn(function()
 			end
 		end
 		pcall(Suite.UpdateStatus, Suite)
+		pcall(Suite.AntiAfkStep, Suite)
 		pcall(Suite.LearnCheck, Suite)
 		task.wait((Suite.Flags.Farm or Suite.Flags.Aura or Suite.Flags.Chests) and 0.1 or 0.5)
 	end
