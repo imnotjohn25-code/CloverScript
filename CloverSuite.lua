@@ -23,9 +23,6 @@ local Preferences = Previous and {
 	AttackDelay = Previous.AttackDelay,
 	SkillCooldown = Previous.SkillCooldown,
 	SkillInput = Previous.SkillInput,
-	RunSpeed = Previous.RunSpeed,
-	FightRadius = Previous.FightRadius,
-	RouteChoice = Previous.RouteChoice,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
 }
@@ -33,8 +30,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.18",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true},
+	Version = "2026-12-06.19",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -54,15 +51,12 @@ local Suite = {
 	NextSkill = 0,
 	NextSmartSwitch = 0,
 	SkillInput = "Auto",
-	RunSpeed = 70,
 	StarwellDelay = 10,
-	FightRadius = 120,
 	ChestRange = 300,
 	ChestDone = {},
 	ChestBusyUntil = 0,
 	NextChest = 0,
 	IgnoreEnemy = {},
-	RecordExtras = false,
 	PuzzleAttempts = {},
 	PuzzleNext = {},
 	PuzzleBusyUntil = 0,
@@ -88,7 +82,9 @@ local Suite = {
 }
 if Preferences then
 	for Key in Suite.Flags do
-		Suite.Flags[Key] = Preferences.Flags[Key] == true
+		if Preferences.Flags[Key] ~= nil then
+			Suite.Flags[Key] = Preferences.Flags[Key] == true
+		end
 	end
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
@@ -121,17 +117,8 @@ if Preferences then
 	if type(Preferences.AttackDelay) == "number" and Preferences.AttackDelay == Preferences.AttackDelay then
 		Suite.AttackDelay = math.clamp(Preferences.AttackDelay, 0, 3)
 	end
-	if type(Preferences.RunSpeed) == "number" and Preferences.RunSpeed == Preferences.RunSpeed then
-		Suite.RunSpeed = math.clamp(Preferences.RunSpeed, 20, 150)
-	end
-	if type(Preferences.FightRadius) == "number" and Preferences.FightRadius == Preferences.FightRadius then
-		Suite.FightRadius = math.clamp(Preferences.FightRadius, 30, 300)
-	end
 	if type(Preferences.StarwellDelay) == "number" and Preferences.StarwellDelay == Preferences.StarwellDelay then
 		Suite.StarwellDelay = math.clamp(Preferences.StarwellDelay, 3, 30)
-	end
-	if type(Preferences.RouteChoice) == "string" then
-		Suite.RouteChoice = Preferences.RouteChoice
 	end
 	if Preferences.SkillInput == "Auto" or Preferences.SkillInput == "Keyboard" or Preferences.SkillInput == "Mobile" or Preferences.SkillInput == "Tap" or Preferences.SkillInput == "Signal" then
 		Suite.SkillInput = Preferences.SkillInput
@@ -544,7 +531,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -1448,7 +1435,6 @@ end
 
 -- Dungeon tools: auto chests, auto clear and route record / replay -------------
 local ProximityPromptService = game:GetService("ProximityPromptService")
-local RoutesDirectory = "CloverAdventure/routes"
 local ChestWords = {"chest", "treasure", "loot", "reward", "crate", "coffer"}
 
 local function PromptPosition(Prompt)
@@ -1516,10 +1502,6 @@ local function FirePrompt(Prompt)
 		end)
 	end
 	return Ok
-end
-
-local function Tenth(Value)
-	return math.floor(Value * 10 + 0.5) / 10
 end
 
 -- Moves the character (through the farm motion system when it is active).
@@ -1615,110 +1597,6 @@ function Suite.FindAnyEnemy(Self, Position, Radius, MinionsFirst)
 	return Best or BestBoss
 end
 
--- Replays recorded interactions at one route point, in the order they were recorded.
--- Returns how long the route should wait before moving on.
-function Suite.PlayEvents(Self, Events, Origin)
-	table.sort(Events, function(A, B)
-		return (A.T or 0) < (B.T or 0)
-	end)
-	local Delays, Total = {}, 0
-	for Index, Event in Events do
-		local Delay = Index == 1 and 0.2 or math.clamp((Event.T or 0) - (Events[Index - 1].T or 0), 0.2, 8)
-		Delays[Index] = Delay
-		Total += Delay
-	end
-	local Last = Events[#Events]
-	Total += math.clamp(type(Last.Hold) == "number" and Last.Hold or 1, 0.5, 30)
-	task.spawn(function()
-		for Index, Event in Events do
-			task.wait(Delays[Index])
-			if Self.Dead or not Self.Flags.Farm then
-				return
-			end
-			pcall(Self.PlayEvent, Self, Event, Origin)
-		end
-	end)
-	return Total
-end
-
-function Suite.PlayEvent(Self, Event, Origin)
-	if type(Event.Look) == "table" and Self.Motion and Self.Root then
-		local Direction = Vector3.new(Event.Look[1] or 0, 0, Event.Look[2] or 0)
-		if Direction.Magnitude > 0.01 then
-			Self.Motion.Upright = CFrame.lookAt(Vector3.zero, Direction)
-			Self:MoveTo(Self.Motion.Position)
-		end
-	end
-	local Kind = Event.Type or "Prompt"
-	if Kind == "Prompt" then
-		if type(Event.Pos) ~= "table" then
-			return
-		end
-		local Expected = Origin + Vector3.new(Event.Pos[1] or 0, Event.Pos[2] or 0, Event.Pos[3] or 0)
-		local Best, Cost
-		for Index, Object in workspace:GetDescendants() do
-			if Object:IsA("ProximityPrompt") and Object.Enabled and (Event.Action == nil or Object.ActionText == Event.Action) then
-				local At = PromptPosition(Object)
-				if At then
-					local Distance = (At - Expected).Magnitude
-					if Distance <= 25 and (not Cost or Distance < Cost) then
-						Best = Object
-						Cost = Distance
-					end
-				end
-			end
-		end
-		if Best then
-			Self:RequestStream(Expected)
-			FirePrompt(Best)
-			Self.ChestDone[Best] = os.clock()
-		end
-	elseif Kind == "Tool" then
-		local Character = Player.Character
-		local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-		if not Humanoid or type(Event.Name) ~= "string" then
-			return
-		end
-		local Tool = Character:FindFirstChild(Event.Name)
-		if not (Tool and Tool:IsA("Tool")) then
-			local Backpack = Player:FindFirstChildOfClass("Backpack")
-			Tool = Backpack and Backpack:FindFirstChild(Event.Name)
-		end
-		if not (Tool and Tool:IsA("Tool")) then
-			return
-		end
-		if Tool.Parent ~= Character then
-			pcall(Humanoid.EquipTool, Humanoid, Tool)
-			task.wait(0.15)
-		end
-		if Event.Action == "Activate" then
-			pcall(Tool.Activate, Tool)
-		end
-	elseif Kind == "Tap" then
-		local Object = Self:ResolveDescriptor(Event)
-		if Object then
-			if not FireButton(Object) then
-				local X, Y = RawCenter(Object)
-				TapRaw(X, Y)
-			end
-		else
-			local Camera = workspace.CurrentCamera
-			if Camera and type(Event.FX) == "number" and type(Event.FY) == "number" then
-				TapRaw(Event.FX * Camera.ViewportSize.X, Event.FY * Camera.ViewportSize.Y)
-			end
-		end
-	elseif Kind == "Key" then
-		local Ok, Code = pcall(function()
-			return Enum.KeyCode[Event.Key]
-		end)
-		if Ok and Code then
-			local Skill = {Name = Event.Key, Code = Code}
-			task.spawn(SendKey, true, Skill)
-			task.delay(0.08, SendKey, false, Skill)
-		end
-	end
-end
-
 -- Auto puzzle prompts: levers, oil, lamps, braziers, doors, altars ... (anything that is not a shop, NPC or exit)
 local PuzzleSkipWords = {"exit", "leave", "quit", "abandon", "return", "shop", "merchant", "trade", "talk", "quest", "npc", "trainer", "teacher", "vote", "invite", "party", "respawn", "teleport", "travel", "warp", "town", "lobby", "home"}
 local PuzzleSkipFolders = {"NPCs", "Townsfolk", "RegionNPCs", "TeacherNpcs", "Familiars", "Enemies"}
@@ -1769,16 +1647,18 @@ function Suite.FindPuzzlePrompt(Self, Position)
 		end
 		Self.PuzzleCache = List
 	end
-	local Best, BestPosition, Cost
+	local Best, BestPosition, Cost, BestScore
 	for Index, Prompt in Self.PuzzleCache or {} do
 		if Prompt.Parent and Prompt.Enabled and (Self.PuzzleAttempts[Prompt] or 0) < 4 and Now >= (Self.PuzzleNext[Prompt] or 0) then
 			local At = PromptPosition(Prompt)
 			if At then
 				local Distance = (At - Position).Magnitude
-				if Distance <= Self.PuzzleRange and (not Cost or Distance < Cost) then
+				local Score = Self.Flags.Hints and Self:PromptScore(Prompt) or 0
+				if Distance <= Self.PuzzleRange and (not Best or Score > BestScore or Score == BestScore and Distance < Cost) then
 					Best = Prompt
 					BestPosition = At
 					Cost = Distance
+					BestScore = Score
 				end
 			end
 		end
@@ -1966,6 +1846,8 @@ function Suite.StarwellReset(Self)
 	Self.ChestBusyUntil = 0
 	Self.PuzzleBusyUntil = 0
 	Self.NextChest = 0
+	Self.HintDone = {}
+	Self.HintObjects = nil
 end
 
 function Suite.StarwellLeave(Self, SW, Now)
@@ -2209,6 +2091,21 @@ function Suite.ScanDungeon(Self)
 			end
 		end
 	end
+	Add("--- Hints the script reads ---")
+	Self.NextHintScan = 0
+	for Index, Text in Self:ReadHints() do
+		Add(Text)
+	end
+	Add("--- Longer visible on-screen text (to find hints) ---")
+	local Long = 0
+	if Gui then
+		for Index, Object in Gui:GetDescendants() do
+			if Long < 30 and Object:IsA("TextLabel") and #Object.Text >= 20 and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
+				Long += 1
+				Add("\"" .. string.sub(Object.Text, 1, 120) .. "\"  " .. Full(Object))
+			end
+		end
+	end
 	Add("--- Enemies loaded ---")
 	local Listed = 0
 	for Model, Record in Self.Enemies do
@@ -2230,35 +2127,193 @@ function Suite.ScanDungeon(Self)
 	Self:Notify("Scan", (Copied and "Report copied to your clipboard. Paste it into the chat." or "Report printed to the console (and saved in CloverAdventure/dungeon_scan.txt).") .. " " .. #Lines .. " lines.", 9, "success")
 end
 
+-- Dungeon hints: the dungeon shows tips on screen. Prompts that match the hint words are used first.
+Suite.HintWords = {"hint", "tip", "objective", "find", "light", "lantern", "lamp", "torch", "oil", "lever", "switch", "button", "solve", "puzzle", "defeat", "kill", "clear", "open", "collect", "activate", "push", "pull", "place", "fill", "burn", "brazier", "key", "door", "gate", "chasm", "bridge", "statue", "altar", "order", "sequence", "step", "reach"}
+Suite.HintStopList = {"the", "and", "with", "from", "that", "this", "your", "you", "for", "all", "are", "into", "then", "need", "must", "can", "will", "have", "use", "when", "them", "they", "each", "some", "more"}
+Suite.HintNouns = {"chasm", "abyss", "pit", "gap", "bridge", "altar", "pedestal", "statue", "brazier", "mirror"}
+
+function Suite.ReadHints(Self)
+	local Now = os.clock()
+	if Now < (Self.NextHintScan or 0) then
+		return Self.Hints or {}
+	end
+	Self.NextHintScan = Now + 1.5
+	local List, Seen = {}, {}
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if Gui then
+		for Index, Object in Gui:GetDescendants() do
+			if Object:IsA("TextLabel") and Object.Text ~= "" and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
+				local Text = string.gsub(Object.Text, "<[^>]+>", "")
+				Text = string.match(Text, "^%s*(.-)%s*$") or Text
+				if #Text >= 14 and #Text <= 220 and not Seen[Text] and string.find(Text, " ", 1, true) and Self:HasWord(Text, Self.HintWords) then
+					Seen[Text] = true
+					table.insert(List, Text)
+					if #List >= 6 then
+						break
+					end
+				end
+			end
+		end
+	end
+	local Terms = {}
+	for Index, Text in List do
+		for Word in string.gmatch(string.lower(Text), "%a%a%a%a+") do
+			if not table.find(Self.HintStopList, Word) then
+				Terms[Word] = true
+				if string.sub(Word, -1) == "s" and #Word > 4 then
+					Terms[string.sub(Word, 1, -2)] = true
+				end
+			end
+		end
+	end
+	Self.Hints = List
+	Self.HintTerms = Terms
+	return List
+end
+
+function Suite.PromptScore(Self, Prompt)
+	local Terms = Self.HintTerms
+	if not Terms or next(Terms) == nil then
+		return 0
+	end
+	local Texts = {Prompt.ActionText, Prompt.ObjectText}
+	local Current = Prompt.Parent
+	for Depth = 1, 3 do
+		if Current and Current ~= workspace then
+			table.insert(Texts, Current.Name)
+			Current = Current.Parent
+		end
+	end
+	local Lower = string.lower(table.concat(Texts, " "))
+	local Score = 0
+	for Term in Terms do
+		if string.find(Lower, Term, 1, true) then
+			Score += 1
+		end
+	end
+	return Score
+end
+
+function Suite.ShowHints(Self)
+	Self.NextHintScan = 0
+	local Hints = Self:ReadHints()
+	if #Hints == 0 then
+		Self:Notify("Hints", "No hint text found on screen. Stand inside the dungeon while a hint is showing, then try again.", 7, "warn")
+		return
+	end
+	Self:Notify("Hints", table.concat(Hints, "\n"), 12, "success")
+end
+
+-- Finds a named object (a chasm, an altar ...) that a hint talks about.
+function Suite.FindHintObject(Self, Noun, Position)
+	local Now = os.clock()
+	Self.HintObjects = Self.HintObjects or {}
+	local Entry = Self.HintObjects[Noun]
+	if not Entry or Now >= Entry.Expires then
+		local List = {}
+		for Index, Object in workspace:GetDescendants() do
+			if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Noun, 1, true) then
+				local Skip = Object:IsA("Model") and Object:FindFirstChildOfClass("Humanoid") ~= nil
+				for Order, Name in PuzzleSkipFolders do
+					local Folder = workspace:FindFirstChild(Name)
+					if Folder and Object:IsDescendantOf(Folder) then
+						Skip = true
+					end
+				end
+				if not Skip then
+					table.insert(List, Object)
+					if #List >= 40 then
+						break
+					end
+				end
+			end
+		end
+		Entry = {List = List, Expires = Now + 5}
+		Self.HintObjects[Noun] = Entry
+	end
+	local Best, BestPosition, Cost
+	for Index, Object in Entry.List do
+		if Object.Parent and (Self.HintDone[Object] or 0) < 2 then
+			local At
+			if Object:IsA("BasePart") then
+				At = Object.Position
+			else
+				local Ok, Pivot = pcall(Object.GetPivot, Object)
+				At = Ok and Pivot.Position or nil
+			end
+			if At then
+				local Distance = (At - Position).Magnitude
+				if not Cost or Distance < Cost then
+					Best = Object
+					BestPosition = At
+					Cost = Distance
+				end
+			end
+		end
+	end
+	return Best, BestPosition
+end
+
+-- Goes to the place a hint mentions, uses a prompt next to it and the lantern. Returns true while busy.
+function Suite.HintTick(Self, Root)
+	local Now = os.clock()
+	if Now < (Self.HintBusyUntil or 0) then
+		return true
+	end
+	if Now < (Self.NextHintTarget or 0) or not Self.Hints or #Self.Hints == 0 then
+		return false
+	end
+	Self.NextHintTarget = Now + 3
+	Self.HintDone = Self.HintDone or {}
+	local Joined = string.lower(table.concat(Self.Hints, " "))
+	for Index, Noun in Self.HintNouns do
+		if string.find(Joined, Noun, 1, true) then
+			local Object, At = Self:FindHintObject(Noun, Root.Position)
+			if Object then
+				Self.HintDone[Object] = (Self.HintDone[Object] or 0) + 1
+				Self:RequestStream(At)
+				Self:MoveTo(At + Vector3.new(0, 5, 0))
+				local Near, Cost
+				for Order, Prompt in Self.PuzzleCache or {} do
+					if Prompt.Parent and Prompt.Enabled then
+						local PromptAt = PromptPosition(Prompt)
+						if PromptAt then
+							local Distance = (PromptAt - At).Magnitude
+							if Distance <= 20 and (not Cost or Distance < Cost) then
+								Near = Prompt
+								Cost = Distance
+							end
+						end
+					end
+				end
+				if Near then
+					FirePrompt(Near)
+				end
+				Self:UseLantern()
+				Self.HintBusyUntil = Now + 2
+				Self.Status = "Dungeon: following the hint (" .. Noun .. ")"
+				return true
+			end
+		end
+	end
+	return false
+end
+
 function Suite.DungeonTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
 	local Now = os.clock()
 	if not Self.Run then
-		local Route = Self.RouteChoice and Self:RouteRead(Self.RouteChoice)
-		local Run = {Route = nil, Index = 1, Origin = Self.Root.Position, WaitUntil = 0, LastStep = Now, Events = {}}
-		if Route and type(Route.Points) == "table" and #Route.Points > 0 then
-			Run.Route = Route
-			if type(Route.Events) == "table" then
-				for Index, Event in Route.Events do
-					if type(Event) == "table" and type(Event.Index) == "number" then
-						Run.Events[Event.Index] = Run.Events[Event.Index] or {}
-						table.insert(Run.Events[Event.Index], Event)
-					end
-				end
-			end
-		end
-		Self.Run = Run
-		if Run.Route then
-			Self:Notify("Dungeon", "Replaying \"" .. tostring(Self.RouteChoice) .. "\" from your current position.", 6, "success")
-		else
-			Self:Notify("Dungeon", "Auto clear: fighting every enemy, opening chests and using puzzle prompts.", 6, "warn")
-		end
+		Self.Run = {Started = Now}
+		Self.HintDone = {}
+		Self.HintObjects = nil
+		Self:Notify("Dungeon", "Auto dungeon: fighting every enemy, opening chests and following the hints.", 6, "success")
 	end
-	local Run = Self.Run
+	if Self.Flags.Hints then
+		Self:ReadHints()
+	end
 	Self:ScanOutsideEnemies()
-	local Auto = not Run.Route
-	local Record = Self:FindAnyEnemy(Self.Root.Position, Auto and 3000 or Self.FightRadius, Auto)
+	local Record = Self:FindAnyEnemy(Self.Root.Position, 3000, true)
 	if Record then
 		if Self.FightRecord ~= Record then
 			Self.FightRecord = Record
@@ -2289,413 +2344,17 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		Self.Status = "Waiting for character movement control"
 		return nil
 	end
-	if (Self.Flags.Chests or Auto) and Self:ChestTick(Self.Root) then
+	if Self:ChestTick(Self.Root) then
 		return nil
 	end
-	if not Run.Route then
-		if Self.Flags.Puzzles and Self:PuzzleTick(Self.Root) then
-			return nil
-		end
-		Self.Status = "Dungeon: nothing left to fight, open or use. It looks cleared."
+	if Self.Flags.Puzzles and Self:PuzzleTick(Self.Root) then
 		return nil
 	end
-	local Points = Run.Route.Points
-	local Step = Self.RunSpeed * math.min(0.25, Now - Run.LastStep)
-	Run.LastStep = Now
-	if Run.Index > #Points then
-		Self.Status = "Dungeon: route finished. Collect rewards, leave, or toggle off."
+	if Self.Flags.Hints and Self:HintTick(Self.Root) then
 		return nil
 	end
-	if Now < Run.WaitUntil then
-		Self.Status = "Dungeon: interacting"
-		return nil
-	end
-	local Point = Points[Run.Index]
-	local Goal = Run.Origin + Vector3.new(Point[1], Point[2], Point[3])
-	local Position = Self.Motion.Position
-	local Offset = Goal - Position
-	Self:RequestStream(Goal)
-	if Point[4] == 1 or Offset.Magnitude <= math.max(Step, 1) then
-		Self:MoveTo(Goal)
-		local Events = Run.Events[Run.Index]
-		Run.Index += 1
-		if Events then
-			Run.WaitUntil = Now + Self:PlayEvents(Events, Run.Origin)
-		end
-	else
-		Self:MoveTo(Position + Offset.Unit * Step)
-	end
-	Self.Status = string.format("Dungeon: route %d/%d", math.min(Run.Index, #Points), #Points)
+	Self.Status = "Dungeon: nothing left to fight, open or use. It looks cleared."
 	return nil
-end
-
--- Route files ---------------------------------------------------------------
-function Suite.RoutePrepare(Self)
-	if not Self:ConfigPrepare() then
-		return false
-	end
-	return (pcall(function()
-		if not isfolder(RoutesDirectory) then
-			makefolder(RoutesDirectory)
-		end
-	end))
-end
-
-function Suite.RouteStore(Self)
-	Environment.CloverRoutes = Environment.CloverRoutes or {}
-	return Environment.CloverRoutes
-end
-
-function Suite.RouteNames(Self)
-	local Names = {}
-	if Self:RoutePrepare() then
-		local Ok, Files = pcall(listfiles, RoutesDirectory)
-		if Ok and type(Files) == "table" then
-			for Index, FilePath in Files do
-				local Name = string.match(tostring(FilePath), "([^/\\]+)%.json$")
-				if Name then
-					table.insert(Names, Name)
-				end
-			end
-		end
-	else
-		for Name in Self:RouteStore() do
-			table.insert(Names, Name)
-		end
-	end
-	table.sort(Names)
-	return Names
-end
-
-function Suite.RouteRead(Self, Name)
-	if Self:RoutePrepare() then
-		local Ok, Text = pcall(readfile, RoutesDirectory .. "/" .. Name .. ".json")
-		if not Ok then
-			return nil
-		end
-		local Done, Data = pcall(HttpService.JSONDecode, HttpService, Text)
-		if Done and type(Data) == "table" then
-			return Data
-		end
-		return nil
-	end
-	return Self:RouteStore()[Name]
-end
-
-function Suite.RouteWrite(Self, Name, Data)
-	if Self:RoutePrepare() then
-		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
-		if not Ok then
-			return false
-		end
-		return (pcall(writefile, RoutesDirectory .. "/" .. Name .. ".json", Text))
-	end
-	Self:RouteStore()[Name] = Data
-	return true
-end
-
-function Suite.RouteDelete(Self, Name)
-	if Self:RoutePrepare() then
-		return (pcall(delfile, RoutesDirectory .. "/" .. Name .. ".json"))
-	end
-	Self:RouteStore()[Name] = nil
-	return true
-end
-
--- Recording -----------------------------------------------------------------
-local RecordIgnoredKeys = {W = true, A = true, S = true, D = true, Space = true, LeftShift = true, RightShift = true, LeftControl = true, RightControl = true, Up = true, Down = true, Left = true, Right = true, Z = true, X = true, C = true, V = true, G = true, F = true}
-
-function Suite.RecordSample(Self, Force)
-	local Recorder = Self.Recorder
-	local Character = Player.Character
-	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-	if not Recorder or not Root then
-		return
-	end
-	local Position = Root.Position
-	if not Recorder.Origin then
-		Recorder.Origin = Position
-	end
-	local Last = Recorder.Last
-	local Moved = Last and (Position - Last).Magnitude or math.huge
-	if #Recorder.Points > 0 and Moved < (Force and 0.5 or 3) then
-		return
-	end
-	local Relative = Position - Recorder.Origin
-	table.insert(Recorder.Points, {Tenth(Relative.X), Tenth(Relative.Y), Tenth(Relative.Z), (Last and Moved > 60) and 1 or 0, Tenth(os.clock() - Recorder.Start)})
-	Recorder.Last = Position
-end
-
--- Stores one interaction on the current route point, with the time and the direction you faced.
-function Suite.RecordEvent(Self, Event)
-	local Recorder = Self.Recorder
-	if not Recorder then
-		return
-	end
-	Self:RecordSample(true)
-	local Character = Player.Character
-	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-	if Root then
-		local Look = Root.CFrame.LookVector
-		Event.Look = {Tenth(Look.X), Tenth(Look.Z)}
-	end
-	Event.Index = #Recorder.Points
-	Event.T = Tenth(os.clock() - Recorder.Start)
-	table.insert(Recorder.Events, Event)
-	Self:Notify("Recording", "Saved " .. string.lower(tostring(Event.Type)) .. ": " .. tostring(Event.Action or Event.Name or Event.Key or "tap"), 2, "success")
-end
-
-function Suite.IsOwnButton(Self, Position)
-	for Index, Ours in {Self.Launcher, Self.FarmButton} do
-		if Ours and Ours.Parent and Ours.Visible then
-			local Start, Size = Ours.AbsolutePosition, Ours.AbsoluteSize
-			if Position.X >= Start.X and Position.X <= Start.X + Size.X and Position.Y >= Start.Y and Position.Y <= Start.Y + Size.Y then
-				return true
-			end
-		end
-	end
-	return false
-end
-
--- Describes a tap: its screen position and the game button under it (if any).
-function Suite.DescribeTap(Self, Position)
-	local Camera = workspace.CurrentCamera
-	local View = Camera and Camera.ViewportSize or Vector2.new(1, 1)
-	local Inset = GuiService:GetGuiInset()
-	local Descriptor = {
-		FX = Tenth((Position.X + Inset.X) / math.max(1, View.X) * 1000) / 1000,
-		FY = Tenth((Position.Y + Inset.Y) / math.max(1, View.Y) * 1000) / 1000
-	}
-	local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
-	if PlayerGui then
-		local Ok, List = pcall(PlayerGui.GetGuiObjectsAtPosition, PlayerGui, Position.X, Position.Y)
-		if Ok and type(List) == "table" then
-			for Index, Object in List do
-				if Object:IsA("GuiButton") then
-					local Path = {}
-					local Current = Object
-					while Current and Current ~= PlayerGui do
-						table.insert(Path, 1, Current.Name)
-						Current = Current.Parent
-					end
-					if Current == PlayerGui then
-						Descriptor.Path = Path
-						Descriptor.Action = Object.Name
-						return Descriptor, true
-					end
-				end
-			end
-		end
-	end
-	return Descriptor, false
-end
-
--- Works out how long to linger after each interaction (so lanterns, lights and levers get time to work).
-function Suite.FinalizeRoute(Self, Recorder)
-	local Points, Events = Recorder.Points, Recorder.Events
-	table.sort(Events, function(A, B)
-		return A.T < B.T
-	end)
-	local LastByIndex = {}
-	for Index, Event in Events do
-		LastByIndex[Event.Index] = Event
-	end
-	for PointIndex, Event in LastByIndex do
-		local Current, Next = Points[PointIndex], Points[PointIndex + 1]
-		if Current and Next and Next[5] then
-			local Distance = Vector3.new(Next[1] - Current[1], Next[2] - Current[2], Next[3] - Current[3]).Magnitude
-			Event.Hold = Tenth(math.clamp(Next[5] - Event.T - Distance / 16, 0.5, 30))
-		else
-			Event.Hold = 2
-		end
-	end
-end
-
-function Suite.ToggleRecording(Self, Text)
-	local Recorder = Self.Recorder
-	if Recorder then
-		Self.Recorder = nil
-		for Index, Connection in Recorder.Connections do
-			Connection:Disconnect()
-		end
-		if Self.OnRecordingChanged then
-			Self.OnRecordingChanged(false)
-		end
-		if #Recorder.Points < 2 then
-			Self:Notify("Recording", "The route was too short to save.", 6, "warn")
-			return
-		end
-		Self:FinalizeRoute(Recorder)
-		local Data = {Version = 2, Name = Recorder.Name, Points = Recorder.Points, Events = Recorder.Events}
-		if Self:RouteWrite(Recorder.Name, Data) then
-			Self.RouteChoice = Recorder.Name
-			Self:Notify("Recording", string.format("Saved \"%s\": %d points, %d interactions.", Recorder.Name, #Recorder.Points, #Recorder.Events), 7, "success")
-		else
-			Self:Notify("Recording", "Could not save the route.", 6, "error")
-		end
-		if Self.OnRoutesChanged then
-			Self.OnRoutesChanged()
-		end
-		return
-	end
-	local Name = Self:ConfigName(Text)
-	if not Name then
-		Self:Notify("Recording", "Type a route name first (for example Dungeon1).", 5, "warn")
-		return
-	end
-	if Self.Flags.Farm then
-		Self:Notify("Recording", "Turn the farm off before recording a route.", 5, "warn")
-		return
-	end
-	local Character = Player.Character
-	if not Character or not Character:FindFirstChild("HumanoidRootPart") then
-		Self:Notify("Recording", "Character is not ready.", 5, "warn")
-		return
-	end
-	Recorder = {Name = Name, Points = {}, Events = {}, Connections = {}, LastTime = 0, Start = os.clock()}
-	Self.Recorder = Recorder
-	Self:RecordSample(true)
-	local function Track(Connection)
-		table.insert(Recorder.Connections, Connection)
-		table.insert(Self.Connections, Connection)
-	end
-	Track(RunService.Heartbeat:Connect(function()
-		local Now = os.clock()
-		if Now - Recorder.LastTime >= 0.2 then
-			Recorder.LastTime = Now
-			Self:RecordSample(false)
-		end
-	end))
-	-- Prompts (chests, levers, oil, doors) are always recorded.
-	Track(ProximityPromptService.PromptTriggered:Connect(function(Prompt, Who)
-		if Who ~= Player or Self.Recorder ~= Recorder then
-			return
-		end
-		local At = PromptPosition(Prompt)
-		if At and Recorder.Origin then
-			local Relative = At - Recorder.Origin
-			Self:RecordEvent({
-				Type = "Prompt",
-				Action = Prompt.ActionText,
-				Object = Prompt.ObjectText,
-				Pos = {Tenth(Relative.X), Tenth(Relative.Y), Tenth(Relative.Z)}
-			})
-		end
-	end))
-	-- Tools (a lantern), button taps and key presses are recorded while "Record taps, keys and tools" is on.
-	local Hooked = {}
-	local function HookTool(Tool)
-		if not Tool:IsA("Tool") or Hooked[Tool] then
-			return
-		end
-		Hooked[Tool] = true
-		Track(Tool.Activated:Connect(function()
-			if Self.RecordExtras and Self.Recorder == Recorder then
-				Self:RecordEvent({Type = "Tool", Action = "Activate", Name = Tool.Name})
-			end
-		end))
-		Track(Tool.Equipped:Connect(function()
-			if Self.RecordExtras and Self.Recorder == Recorder then
-				Self:RecordEvent({Type = "Tool", Action = "Equip", Name = Tool.Name})
-			end
-		end))
-	end
-	local Backpack = Player:FindFirstChildOfClass("Backpack")
-	for Index, Container in {Character, Backpack} do
-		if Container then
-			for Order, Child in Container:GetChildren() do
-				HookTool(Child)
-			end
-			Track(Container.ChildAdded:Connect(HookTool))
-		end
-	end
-	Track(UserInputService.InputBegan:Connect(function(Input)
-		if not Self.RecordExtras or Self.Recorder ~= Recorder then
-			return
-		end
-		local Kind = Input.UserInputType
-		if Kind == Enum.UserInputType.Keyboard then
-			if UserInputService:GetFocusedTextBox() then
-				return
-			end
-			local Key = Input.KeyCode.Name
-			if not RecordIgnoredKeys[Key] then
-				Self:RecordEvent({Type = "Key", Key = Key, Action = Key})
-			end
-		elseif Kind == Enum.UserInputType.Touch or Kind == Enum.UserInputType.MouseButton1 then
-			if Self:IsOwnButton(Input.Position) then
-				return
-			end
-			local Descriptor, HitButton = Self:DescribeTap(Input.Position)
-			if HitButton then
-				Descriptor.Type = "Tap"
-				Self:RecordEvent(Descriptor)
-			end
-		end
-	end))
-	if Self.OnRecordingChanged then
-		Self.OnRecordingChanged(true)
-	end
-	Self:Notify("Recording", "Recording \"" .. Name .. "\". Play the dungeon normally, then press Stop.", 7, "success")
-end
-
--- Lists prompts, tools and attributes around you so puzzle parts can be identified.
-function Suite.PrintInteractables(Self)
-	local Character = Player.Character
-	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-	if not Root then
-		Self:Notify("Interactables", "Character is not ready.", 5, "warn")
-		return
-	end
-	local Found = {}
-	for Index, Object in workspace:GetDescendants() do
-		if Object:IsA("ProximityPrompt") then
-			local At = PromptPosition(Object)
-			if At then
-				local Distance = (At - Root.Position).Magnitude
-				if Distance <= 80 then
-					table.insert(Found, {Distance, string.format("[prompt] action=%s object=%s enabled=%s dist=%.0f path=%s", tostring(Object.ActionText), tostring(Object.ObjectText), tostring(Object.Enabled), Distance, Object:GetFullName())})
-				end
-			end
-		end
-	end
-	table.sort(Found, function(A, B)
-		return A[1] < B[1]
-	end)
-	local Lines = {}
-	for Index, Item in Found do
-		table.insert(Lines, Item[2])
-	end
-	local Backpack = Player:FindFirstChildOfClass("Backpack")
-	for Index, Container in {Character, Backpack} do
-		if Container then
-			for Order, Child in Container:GetChildren() do
-				if Child:IsA("Tool") then
-					local Names = {}
-					for Key, Value in Child:GetAttributes() do
-						table.insert(Names, tostring(Key) .. "=" .. tostring(Value))
-					end
-					table.insert(Lines, string.format("[tool] %s in %s attrs: %s", Child.Name, Container.Name, table.concat(Names, ", ")))
-				end
-			end
-		end
-	end
-	for Index, Owner in {Player, Character} do
-		local Names = {}
-		for Key, Value in Owner:GetAttributes() do
-			table.insert(Names, tostring(Key) .. "=" .. tostring(Value))
-		end
-		table.sort(Names)
-		table.insert(Lines, "[" .. Owner.ClassName .. " attributes] " .. table.concat(Names, ", "))
-	end
-	for Index, Line in Lines do
-		print("[Clover] " .. Line)
-	end
-	local Preview = {}
-	for Index = 1, math.min(5, #Lines) do
-		table.insert(Preview, string.sub(Lines[Index], 1, 110))
-	end
-	Self:Notify("Interactables", #Found .. " prompts within 80 studs (full list printed to the console, F9):\n" .. table.concat(Preview, "\n"), 12, "success")
 end
 
 function Suite.ChooseQuest(Self, Profile)
@@ -3754,7 +3413,7 @@ function Suite.UpdateStatus(Self)
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
 		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Starwell = "Starwell Auto Farm", Quest = "Auto Quest"}
-		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
+		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.Flags.Farm and (Self.Mode == "Dungeon" or Self.Mode == "Starwell") and Self.Hints and Self.Hints[1]) and ("\nHint: " .. string.sub(Self.Hints[1], 1, 90)) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 	end
 end
 
@@ -4825,108 +4484,25 @@ do
 		Controls.StarwellDelay = Slider(Dungeon, "Wait after clearing (sec)", 3, 30, Suite.StarwellDelay, 1, function(Value)
 			Suite.StarwellDelay = Value
 		end)
-		Button(Dungeon, "Scan for Starwell info (copies report)", function()
-			Suite:ScanDungeon()
-		end, "Scan")
-		Note(Dungeon, "Starwell auto farm: stand in Heart near the Starwell entrance and turn it on. It uses the entrance, clears the dungeon with the auto clear below (enemies, chests, levers, lantern), leaves when nothing is left, then goes back in. The first time, walk near the entrance so it can find it. If it cannot find the entrance, enter once by hand, press Scan, and send me the report.", 110)
+		Suite.Switches.Dungeon = Toggle(Dungeon, "Auto dungeon (when you are already inside)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
+			Suite:Activate("Dungeon", Value)
+		end)
+		Controls.Hints = Toggle(Dungeon, "Follow the dungeon hints on screen", Suite.Flags.Hints, function(Value)
+			Suite:Set("Hints", Value)
+		end)
 		Controls.Chests = Toggle(Dungeon, "Auto open chests", Suite.Flags.Chests, function(Value)
 			Suite:Set("Chests", Value)
 		end)
 		Controls.Puzzles = Toggle(Dungeon, "Auto puzzle prompts (levers, lantern, doors)", Suite.Flags.Puzzles, function(Value)
 			Suite:Set("Puzzles", Value)
 		end)
-		Suite.Switches.Dungeon = Toggle(Dungeon, "Dungeon auto clear (no route needed)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
-			Suite:Activate("Dungeon", Value)
-		end)
-		Note(Dungeon, "Easy way: enter the dungeon, leave Saved routes on None, and turn this on. It fights every loaded enemy (bosses last), opens chests, then uses the nearest levers, oil, lamps and doors it finds (not shops, NPCs or exits), retrying each a few times. Keep Auto puzzle prompts on for that. Everything below this note is the optional advanced route recording.", 98)
-		local RouteName = TextInput(Dungeon, "Route name (advanced)", "e.g. Dungeon1")
-		Controls.RouteList = Dropdown(Dungeon, "Saved routes", {
-			Placeholder = "None (auto clear, no route)",
-			EmptyText = function()
-				return "No routes yet. Enter a dungeon, type a name and press Record."
-			end,
-			OnSelect = function(Id)
-				Suite.RouteChoice = Id ~= "__none" and Id or nil
-				RouteName:Set(Id ~= "__none" and Id or "")
-			end
-		})
-		local function PublishRoutes()
-			local Items = {{Id = "__none", Label = "None (auto clear, no route)"}}
-			for Index, Name in Suite:RouteNames() do
-				table.insert(Items, {Id = Name, Label = Name})
-			end
-			Controls.RouteList:SetItems(Items)
-			local Found = false
-			for Index, Item in Items do
-				if Item.Id == Suite.RouteChoice then
-					Found = true
-				end
-			end
-			if not Found then
-				Suite.RouteChoice = nil
-			end
-			Controls.RouteList:SetCurrent(Suite.RouteChoice or "__none")
-		end
-		Suite.OnRoutesChanged = PublishRoutes
-		local RecordButton
-		RecordButton = Button(Dungeon, "Advanced: record dungeon route", function()
-			Suite:ToggleRecording(RouteName:Get())
-		end, "Record")
-		Suite.OnRecordingChanged = function(On)
-			if RecordButton.Parent then
-				RecordButton.Text = On and "Stop" or "Record"
-				RecordButton.BackgroundColor3 = On and Theme.Danger or Theme.Pill
-			end
-		end
-		Controls.RecordExtras = Toggle(Dungeon, "Record taps, keys and tools", false, function(Value)
-			Suite.RecordExtras = Value
-		end)
-		Button(Dungeon, "Print nearby interactables", function()
-			Suite:PrintInteractables()
-		end, "Print")
-		local RouteDeleteArmed = false
-		local RouteDeleteButton
-		RouteDeleteButton = Button(Dungeon, "Delete selected route", function()
-			local Name = Suite.RouteChoice
-			if not Name then
-				Suite:Notify("Route", "Choose a saved route first.", 5, "warn")
-				return
-			end
-			if not RouteDeleteArmed then
-				RouteDeleteArmed = true
-				RouteDeleteButton.Text = "Sure?"
-				RouteDeleteButton.BackgroundColor3 = Theme.Danger
-				task.delay(3, function()
-					RouteDeleteArmed = false
-					if RouteDeleteButton.Parent then
-						RouteDeleteButton.Text = "Delete"
-						RouteDeleteButton.BackgroundColor3 = Theme.Pill
-					end
-				end)
-				return
-			end
-			RouteDeleteArmed = false
-			RouteDeleteButton.Text = "Delete"
-			RouteDeleteButton.BackgroundColor3 = Theme.Pill
-			if Suite:RouteDelete(Name) then
-				Suite.RouteChoice = nil
-				RouteName:Set("")
-				PublishRoutes()
-				Suite:Notify("Route", "Deleted \"" .. Name .. "\".", 4, "success")
-			else
-				Suite:Notify("Route", "Could not delete \"" .. Name .. "\".", 6, "error")
-			end
-		end, "Delete")
-		Controls.RunSpeed = Slider(Dungeon, "Replay speed (studs/sec)", 20, 150, Suite.RunSpeed, 5, function(Value)
-			Suite.RunSpeed = Value
-		end)
-		Controls.FightRadius = Slider(Dungeon, "Fight radius (studs)", 30, 300, Suite.FightRadius, 10, function(Value)
-			Suite.FightRadius = Value
-		end)
-		Note(Dungeon, "To record: enter the dungeon, stand where you spawn, type a route name, press Record, then play it normally (clear, open chests, do the puzzle) and press Stop. To replay: enter the dungeon the same way, stand at the same spawn, pick the route and turn on Dungeon auto clear. It fights any enemy within the fight radius first, opens chests if Auto open chests is on, then keeps following the route.", 122)
-		Note(Dungeon, "Replays prompt interactions (chests, levers, doors) and your walking path. Puzzles that are random, timed or solved through a menu cannot be replayed. With no route selected it only fights nearby enemies and opens chests. Auto open chests also works on its own anywhere.", 86)
-		Note(Dungeon, "Puzzles with a lantern, levers or lights: record the whole puzzle with Record taps, keys and tools turned ON while you do it (fill the lantern, walk to the chasm, use the lantern), then turn it OFF and Stop. It replays the prompts, the tool equip and use, button taps and key presses, the way you were facing, and how long you waited. Tools and taps are not recorded while the toggle is off, so combat is not replayed.", 122)
-		PublishRoutes()
+		Button(Dungeon, "Show the hints the script sees", function()
+			Suite:ShowHints()
+		end, "Show")
+		Button(Dungeon, "Scan for dungeon info (copies report)", function()
+			Suite:ScanDungeon()
+		end, "Scan")
+		Note(Dungeon, "Auto dungeon fights every enemy (bosses last), opens chests, then uses the levers, oil, lamps and doors it finds, trying the ones that match the on-screen hint first and going to places the hint names (chasm, altar ...). Starwell auto farm does the same and also enters from Heart, leaves when cleared and repeats. Show the hints checks what hint text it reads.", 122)
 
 		-- Movement / TP
 		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
