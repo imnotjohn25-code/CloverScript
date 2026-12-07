@@ -24,6 +24,7 @@ local Preferences = Previous and {
 	SkillCooldown = Previous.SkillCooldown,
 	SkillInterval = Previous.SkillInterval,
 	WatchTimeout = Previous.WatchTimeout,
+	TravelSpeed = Previous.TravelSpeed,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -32,7 +33,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.22",
+	Version = "2026-12-06.23",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -54,6 +55,9 @@ local Suite = {
 	SkillInterval = 0.15,
 	SkillIndex = 1,
 	WatchTimeout = 10,
+	TravelSpeed = 120,
+	BossDebug = false,
+	DebugCounts = {},
 	SettleUntil = 0,
 	NextSmartSwitch = 0,
 	SkillInput = "Auto",
@@ -134,6 +138,9 @@ if Preferences then
 	end
 	if type(Preferences.SkillInterval) == "number" and Preferences.SkillInterval == Preferences.SkillInterval then
 		Suite.SkillInterval = math.clamp(Preferences.SkillInterval, 0.05, 1)
+	end
+	if type(Preferences.TravelSpeed) == "number" and Preferences.TravelSpeed == Preferences.TravelSpeed then
+		Suite.TravelSpeed = math.clamp(Preferences.TravelSpeed, 0, 400)
 	end
 	if type(Preferences.WatchTimeout) == "number" and Preferences.WatchTimeout == Preferences.WatchTimeout then
 		Suite.WatchTimeout = math.clamp(Preferences.WatchTimeout, 0, 60)
@@ -457,7 +464,27 @@ function Suite.MotionStep(Self)
 	if (not Target or Self.Paused) and Motion.Root.CFrame.UpVector.Y > 0.999 then
 		Motion.Upright = Motion.Root.CFrame.Rotation
 	end
-	Motion.Root.CFrame = CFrame.new(Motion.Position) * Motion.Upright
+	local Place = Motion.Position
+	local Gap = Place - Motion.Root.Position
+	if Self.TravelSpeed > 0 and Gap.Magnitude > 80 then
+		local Now = os.clock()
+		local Dt = math.clamp(Now - (Motion.LastGlide or Now), 0, 0.1)
+		if not Motion.Gliding then
+			Self:DebugLog(string.format("glide start: %.0f studs at %d studs/sec", Gap.Magnitude, Self.TravelSpeed))
+		end
+		Motion.LastGlide = Now
+		Place = Motion.Root.Position + Gap.Unit * math.min(Self.TravelSpeed * Dt, Gap.Magnitude)
+		Motion.Gliding = true
+	else
+		Motion.LastGlide = nil
+		if Motion.Gliding then
+			Motion.Gliding = false
+			Self.SettleUntil = os.clock() + 1
+			Self.NextScout = math.max(Self.NextScout or 0, os.clock() + Self.SwitchDelay)
+			Self:DebugLog("glide end: arrived")
+		end
+	end
+	Motion.Root.CFrame = CFrame.new(Place) * Motion.Upright
 end
 
 function Suite.EnsureMotion(Self)
@@ -2597,7 +2624,7 @@ function Suite.RequestStream(Self, Position)
 	end)
 end
 
-function Suite.Travel(Self, Position)
+function Suite.Travel(Self, Position, Glide)
 	if not Self:EnsureMotion() then
 		Self.Status = "Waiting for character movement control"
 		return false
@@ -2611,14 +2638,20 @@ function Suite.Travel(Self, Position)
 	Self.Motion.Position = Destination
 	Self.OwnMovePosition = Destination
 	Self.OwnMoveTime = os.clock()
-	if (Destination - Self.Root.Position).Magnitude > 200 then
-		Self.SettleUntil = os.clock() + 1.5
+	local Far = (Destination - Self.Root.Position).Magnitude > 200
+	if Glide and Self.TravelSpeed > 0 and Far then
+		-- MotionStep glides the character to Motion.Position instead of snapping there
+		Self:DebugLog(string.format("travel: gliding %.0f studs", (Destination - Self.Root.Position).Magnitude))
+	else
+		if Far then
+			Self.SettleUntil = os.clock() + 1.5
+		end
+		Self.Root.CFrame = CFrame.new(Destination) * Self.Motion.Upright
+		Self.Root.AssemblyLinearVelocity = Vector3.zero
+		Self.Root.AssemblyAngularVelocity = Vector3.zero
 	end
-	Self.Root.CFrame = CFrame.new(Destination) * Self.Motion.Upright
-	Self.Root.AssemblyLinearVelocity = Vector3.zero
-	Self.Root.AssemblyAngularVelocity = Vector3.zero
 	if Ground then
-		Self.Motion.ReturnFrame = Self.Root.CFrame
+		Self.Motion.ReturnFrame = CFrame.new(Destination) * Self.Motion.Upright
 	end
 	return true
 end
@@ -3347,6 +3380,10 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 		Self.Status = string.format("Waiting %ds, then moving to the next selected %s", math.ceil(Remaining), Label)
 		return nil
 	end
+	if Self.Motion and Self.Motion.Gliding then
+		Self.Status = "Travelling to the next selected " .. Label
+		return nil
+	end
 	-- Round robin: go to the selected target that was visited the longest ago.
 	local BestId, BestPosition, BestVisit, BestDistance
 	local Missing = {}
@@ -3386,7 +3423,7 @@ function Suite.SelectedTick(Self, Profile, AttackProfile, Set, Label)
 	end
 	local Name = Self.EnemyInfo[BestId] and Self.EnemyInfo[BestId].Name or BestId
 	Self.Status = "Checking " .. tostring(Name)
-	if Self:Travel(BestPosition) then
+	if Self:Travel(BestPosition, true) then
 		Self.LastVisit[BestId] = os.clock()
 		Self.NextScout = os.clock() + math.max(Delay, 1)
 	end
@@ -3511,6 +3548,7 @@ function Suite.ConfigSnapshot(Self)
 		SkillCooldown = Self.SkillCooldown,
 		SkillInterval = Self.SkillInterval,
 		WatchTimeout = Self.WatchTimeout,
+		TravelSpeed = Self.TravelSpeed,
 		SkillInput = Self.SkillInput,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
@@ -3555,6 +3593,9 @@ function Suite.ConfigApply(Self, Data)
 	end
 	if type(Data.WatchTimeout) == "number" then
 		Controls.WatchTimeout:Set(Data.WatchTimeout)
+	end
+	if type(Data.TravelSpeed) == "number" then
+		Controls.TravelSpeed:Set(Data.TravelSpeed)
 	end
 	if type(Data.SkillInput) == "string" then
 		Self.SkillInput = Data.SkillInput
@@ -3636,6 +3677,107 @@ function Suite.UpdateStatus(Self)
 	end
 end
 
+-- Boss debug log -------------------------------------------------------------
+function Suite.DebugLog(Self, Text)
+	if Self.BossDebug then
+		Self:SpyAdd(Text)
+	end
+end
+
+function Suite.DebugStart(Self)
+	if Self.DebugConnections then
+		return
+	end
+	Self.SpyBegan = Self.SpyBegan or os.clock()
+	Self.DebugConnections = {}
+	local function Track(Connection)
+		table.insert(Self.DebugConnections, Connection)
+		table.insert(Self.Connections, Connection)
+	end
+	Track(Player.AttributeChanged:Connect(function(Name)
+		if Name ~= "Mana" and Name ~= "PlaytimeSecs" and Name ~= "SG_Prestreams" and Name ~= "UnionReadyAt" then
+			Self:DebugLog("player attr " .. Name .. " = " .. tostring(Player:GetAttribute(Name)))
+		end
+	end))
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	if Remotes then
+		for Index, Object in Remotes:GetDescendants() do
+			if Object:IsA("RemoteEvent") then
+				Track(Object.OnClientEvent:Connect(function(...)
+					if os.clock() < (Self.DebugWindowUntil or 0) then
+						local Count = (Self.DebugCounts[Object.Name] or 0) + 1
+						Self.DebugCounts[Object.Name] = Count
+						if Count <= 3 then
+							Self:DebugLog("<- " .. Object.Name .. "  " .. Self:SerializeArgs(...))
+						end
+					end
+				end))
+			end
+		end
+	end
+	Self:DebugLog("boss debug log started")
+	Self:Notify("Boss debug", "Recording. Farm bosses until the no-damage problem happens, then press Copy debug log and paste it here.", 8, "success")
+end
+
+function Suite.DebugStop(Self)
+	for Index, Connection in Self.DebugConnections or {} do
+		Connection:Disconnect()
+	end
+	Self.DebugConnections = nil
+	if Self.DebugModelConnection then
+		Self.DebugModelConnection:Disconnect()
+		Self.DebugModelConnection = nil
+	end
+	Self.DebugCharacter = nil
+	Self.DebugTarget = nil
+end
+
+-- Called every tick with the current target: logs target changes, the boss's attributes and a status line every 2 seconds.
+function Suite.DebugTick(Self, Target)
+	if not Self.BossDebug or not Self.DebugConnections then
+		return
+	end
+	local Now = os.clock()
+	local Character = Player.Character
+	if Character and Self.DebugCharacter ~= Character then
+		Self.DebugCharacter = Character
+		table.insert(Self.DebugConnections, Character.AttributeChanged:Connect(function(Name)
+			Self:DebugLog("character attr " .. Name .. " = " .. tostring(Character:GetAttribute(Name)))
+		end))
+	end
+	if Self.DebugTarget ~= Target then
+		Self.DebugTarget = Target
+		if Self.DebugModelConnection then
+			Self.DebugModelConnection:Disconnect()
+			Self.DebugModelConnection = nil
+		end
+		if Target then
+			table.clear(Self.DebugCounts)
+			Self.DebugWindowUntil = Now + 12
+			local Attributes = {}
+			for Key, Value in Target.Model:GetAttributes() do
+				table.insert(Attributes, tostring(Key) .. "=" .. tostring(Value))
+			end
+			table.sort(Attributes)
+			Self:DebugLog(string.format("TARGET %s id=%s hp=%.0f dist=%.0f attrs: %s", Target.Model.Name, tostring(Target.Id), Target.Humanoid.Health, (Target.Root.Position - Self.Root.Position).Magnitude, table.concat(Attributes, ", ")))
+			local Model = Target.Model
+			Self.DebugModelConnection = Model.AttributeChanged:Connect(function(Name)
+				Self:DebugLog("target attr " .. Name .. " = " .. tostring(Model:GetAttribute(Name)))
+			end)
+		else
+			Self:DebugLog("TARGET lost or killed")
+		end
+	end
+	if Target and Now >= (Self.DebugNext or 0) then
+		Self.DebugNext = Now + 2
+		local Busy = false
+		pcall(function()
+			Busy = Self.Native.Combat.busy() == true
+		end)
+		Self:DebugLog(string.format("status hp=%.0f dist=%.0f gliding=%s busy=%s settle=%.1f slot=%s", Target.Humanoid.Health, (Target.Root.Position - Self.Root.Position).Magnitude, tostring(Self.Motion and Self.Motion.Gliding or false), tostring(Busy), math.max(0, Self.SettleUntil - Now), tostring(Self.Native.State.slot)))
+	end
+end
+
 -- Boss watchdog: if you keep attacking a boss but its health does not go down, reconnect
 -- (rebuild movement, re-stream the area) after "Boss no-damage reset" seconds, and print why.
 function Suite.BossWatch(Self, Record)
@@ -3656,6 +3798,11 @@ function Suite.BossWatch(Self, Record)
 	if not Watch or Watch.Record ~= Record then
 		Self.Watch = {Record = Record, Health = Health, Since = Now, Last = Now, Resets = 0}
 		Self.DepthOverride = nil
+		return
+	end
+	if Self.Motion and Self.Motion.Gliding then
+		Watch.Since = Now
+		Watch.Last = Now
 		return
 	end
 	local Gap = Now - Watch.Last
@@ -3820,6 +3967,7 @@ function Suite.Tick(Self)
 	if not Target and Self.Flags.Aura and not Self.Flags.Farm and not Self.PendingQuest then
 		Target = Self:FindEnemy(Root, AttackProfile, nil)
 	end
+	Self:DebugTick(Target)
 	if Target then
 		if os.clock() < Self.SettleUntil then
 			Self.CombatStatus = "Settling after teleport"
@@ -4731,9 +4879,24 @@ do
 		Controls.SkillInterval = Slider(Combat, "Skill spam delay (sec)", 0.05, 1, Suite.SkillInterval, 0.05, function(Value)
 			Suite.SkillInterval = Value
 		end)
-		Controls.WatchTimeout = Slider(Combat, "Boss no-damage reset (sec, 0 = off)", 0, 60, Suite.WatchTimeout, 1, function(Value)
-			Suite.WatchTimeout = Value
+		Controls.TravelSpeed = Slider(Combat, "Travel speed between targets (studs/sec, 0 = instant)", 0, 400, Suite.TravelSpeed, 10, function(Value)
+			Suite.TravelSpeed = Value
 		end)
+		Controls.BossDebug = Toggle(Combat, "Boss debug log", false, function(Value)
+			Suite.BossDebug = Value
+			if Value then
+				Suite:DebugStart()
+			else
+				Suite:DebugStop()
+			end
+		end)
+		Button(Combat, "Copy debug log", function()
+			Suite:SpyCopy()
+		end, "Copy")
+		Button(Combat, "Clear debug log", function()
+			Suite:SpyClear()
+		end, "Clear")
+		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Turn Boss debug log on, farm until the problem happens, then press Copy debug log.", 110)
 		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching still cycles Grimoire, Melee and Sword using the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
 
 		-- Auto Farm (mobs and world bosses you pick)
