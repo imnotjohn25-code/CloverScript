@@ -22,6 +22,8 @@ local Preferences = Previous and {
 	SwitchDelay = Previous.SwitchDelay,
 	AttackDelay = Previous.AttackDelay,
 	SkillCooldown = Previous.SkillCooldown,
+	SkillInterval = Previous.SkillInterval,
+	WatchTimeout = Previous.WatchTimeout,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -30,7 +32,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.21",
+	Version = "2026-12-06.22",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -49,6 +51,10 @@ local Suite = {
 	SkillCooldown = 8,
 	SkillReady = {},
 	NextSkill = 0,
+	SkillInterval = 0.15,
+	SkillIndex = 1,
+	WatchTimeout = 10,
+	SettleUntil = 0,
 	NextSmartSwitch = 0,
 	SkillInput = "Auto",
 	StarwellDelay = 10,
@@ -125,6 +131,12 @@ if Preferences then
 	end
 	if type(Preferences.SkillButtons) == "table" then
 		Suite.SkillButtons = Preferences.SkillButtons
+	end
+	if type(Preferences.SkillInterval) == "number" and Preferences.SkillInterval == Preferences.SkillInterval then
+		Suite.SkillInterval = math.clamp(Preferences.SkillInterval, 0.05, 1)
+	end
+	if type(Preferences.WatchTimeout) == "number" and Preferences.WatchTimeout == Preferences.WatchTimeout then
+		Suite.WatchTimeout = math.clamp(Preferences.WatchTimeout, 0, 60)
 	end
 	if type(Preferences.SkillCooldown) == "number" and Preferences.SkillCooldown == Preferences.SkillCooldown then
 		Suite.SkillCooldown = math.clamp(Preferences.SkillCooldown, 1, 30)
@@ -392,7 +404,8 @@ function Suite.MotionStep(Self)
 			Target.Forward = Forward.Unit
 		end
 		Forward = Target.Forward or Vector3.new(0, 0, -1)
-		local Rise = Self.Depth + 0.6 - LaunchUp.Y
+		local Depth = Self.DepthOverride or Self.Depth
+		local Rise = Depth + 0.6 - LaunchUp.Y
 		local Offset = 4 * Profile.Reach
 		local Velocity = PredictionVelocity(Target, Profile)
 		Motion.Aim = nil
@@ -426,7 +439,7 @@ function Suite.MotionStep(Self)
 			end
 		end
 		Motion.LastCombatPosition = Target.Root.Position
-		Motion.Position = Target.Root.Position + Forward * Offset - Vector3.new(0, Self.Depth, 0)
+		Motion.Position = Target.Root.Position + Forward * Offset - Vector3.new(0, Depth, 0)
 		Motion.Upright = CFrame.lookAt(Vector3.zero, -Forward)
 		if Profile.Projectile then
 			Motion.Aim = ProjectileAim(Motion.Position, Target.Root.Position + Vector3.new(0, 0.6, 0), Velocity, Profile)
@@ -524,6 +537,8 @@ function Suite.CancelWork(Self)
 	Self:StopMotion(true)
 	Self.Run = nil
 	Self.SW = nil
+	Self.Watch = nil
+	Self.DepthOverride = nil
 	Self.FightRecord = nil
 	Self.PendingQuest = nil
 	Self.Target = nil
@@ -1263,7 +1278,9 @@ function Suite.SmartSlot(Self, Profile, Current)
 	return Choice
 end
 
--- Presses the next ready skill (keyboard key or on-screen button). Returns true if one was used.
+-- Spams the skills: presses Z X C V G F in rotation, one every "Skill spam delay" seconds,
+-- and does not wait for cooldowns (the game ignores a skill that is not ready).
+-- Returns true if a skill was pressed this tick.
 function Suite.UseSkills(Self, Record, Root, Profile)
 	if not Self.Flags.Skills or not Record then
 		return false
@@ -1276,7 +1293,7 @@ function Suite.UseSkills(Self, Record, Root, Profile)
 	if type(Slot) ~= "string" then
 		return false
 	end
-	if Self.Native.Combat.busy() or Player:GetAttribute("SummonLock") == true then
+	if Player:GetAttribute("SummonLock") == true then
 		return false
 	end
 	if not Self:ValidEnemy(Record) or not Self:InReach(Record, Root, Profile) then
@@ -1288,32 +1305,37 @@ function Suite.UseSkills(Self, Record, Root, Profile)
 		Used = {}
 		Self.SkillReady[Slot] = Used
 	end
+	local Count = #SkillKeys
 	local AnyUsable = false
-	for Index, Skill in SkillKeys do
+	for Step = 0, Count - 1 do
+		local Index = (Self.SkillIndex + Step - 1) % Count + 1
+		local Skill = SkillKeys[Index]
 		if Self:SkillUsable(Skill.Name, Slot) then
 			AnyUsable = true
-			if Now >= (Used[Skill.Name] or 0) then
-				local Aim = Record.Root.Position + Vector3.new(0, 0.6, 0)
-				if Profile.Projectile and Self.Motion and Self.Motion.Target == Record and Self.Motion.Aim then
-					Aim = Self.Motion.Aim
-				end
-				Self.SkillAim = Aim
-				Self.SkillAimUntil = Now + 0.4
-				local Pressed = true
-				if Mode == "Keyboard" then
-					task.spawn(SendKey, true, Skill)
-					task.delay(0.06, SendKey, false, Skill)
-				else
-					Pressed = Self:PressMobile(Skill.Name, Slot, Mode)
-				end
-				if Pressed then
-					Used[Skill.Name] = Now + Self.SkillCooldown
-					Self.NextSkill = Now + 0.45
-					Self.CombatStatus = "Skill " .. Skill.Name .. " (" .. Slot .. ") on " .. Record.Model.Name
-					return true
-				end
-				Self.SkillAimUntil = 0
+			local Aim = Record.Root.Position + Vector3.new(0, 0.6, 0)
+			if Profile.Projectile and Self.Motion and Self.Motion.Target == Record and Self.Motion.Aim then
+				Aim = Self.Motion.Aim
 			end
+			Self.SkillAim = Aim
+			Self.SkillAimUntil = Now + 0.4
+			local Pressed = true
+			if Mode == "Keyboard" then
+				task.spawn(SendKey, true, Skill)
+				task.delay(0.05, SendKey, false, Skill)
+			else
+				Pressed = Self:PressMobile(Skill.Name, Slot, Mode)
+			end
+			if Pressed then
+				Self.SkillIndex = Index % Count + 1
+				Self.NextSkill = Now + Self.SkillInterval
+				-- Only used by Smart weapon switching: remember when each skill was last used.
+				if Now >= (Used[Skill.Name] or 0) then
+					Used[Skill.Name] = Now + Self.SkillCooldown
+				end
+				Self.CombatStatus = "Skill " .. Skill.Name .. " (" .. Slot .. ") on " .. Record.Model.Name
+				return true
+			end
+			Self.SkillAimUntil = 0
 		end
 	end
 	if not AnyUsable and os.clock() >= (Self.NextSkillHint or 0) then
@@ -2564,6 +2586,9 @@ function Suite.RequestStream(Self, Position)
 	if os.clock() < Self.NextStream then
 		return
 	end
+	if Self.Root and (Position - Self.Root.Position).Magnitude < 250 then
+		return
+	end
 	Self.NextStream = os.clock() + 2
 	task.spawn(function()
 		if not Self.Dead then
@@ -2586,6 +2611,9 @@ function Suite.Travel(Self, Position)
 	Self.Motion.Position = Destination
 	Self.OwnMovePosition = Destination
 	Self.OwnMoveTime = os.clock()
+	if (Destination - Self.Root.Position).Magnitude > 200 then
+		Self.SettleUntil = os.clock() + 1.5
+	end
 	Self.Root.CFrame = CFrame.new(Destination) * Self.Motion.Upright
 	Self.Root.AssemblyLinearVelocity = Vector3.zero
 	Self.Root.AssemblyAngularVelocity = Vector3.zero
@@ -3481,6 +3509,8 @@ function Suite.ConfigSnapshot(Self)
 		AutoSkills = Self.Flags.Skills,
 		SmartSwitch = Self.Flags.SmartSwitch,
 		SkillCooldown = Self.SkillCooldown,
+		SkillInterval = Self.SkillInterval,
+		WatchTimeout = Self.WatchTimeout,
 		SkillInput = Self.SkillInput,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
@@ -3519,6 +3549,12 @@ function Suite.ConfigApply(Self, Data)
 	end
 	if type(Data.SkillCooldown) == "number" then
 		Controls.SkillCooldown:Set(Data.SkillCooldown)
+	end
+	if type(Data.SkillInterval) == "number" then
+		Controls.SkillInterval:Set(Data.SkillInterval)
+	end
+	if type(Data.WatchTimeout) == "number" then
+		Controls.WatchTimeout:Set(Data.WatchTimeout)
 	end
 	if type(Data.SkillInput) == "string" then
 		Self.SkillInput = Data.SkillInput
@@ -3600,6 +3636,69 @@ function Suite.UpdateStatus(Self)
 	end
 end
 
+-- Boss watchdog: if you keep attacking a boss but its health does not go down, reconnect
+-- (rebuild movement, re-stream the area) after "Boss no-damage reset" seconds, and print why.
+function Suite.BossWatch(Self, Record)
+	if Self.WatchTimeout <= 0 then
+		Self.Watch = nil
+		Self.DepthOverride = nil
+		return
+	end
+	local Definition = Self.Native.Enemies.get(Record.Id)
+	if not (Definition and Self:IsBoss(Definition, Record.Model)) then
+		Self.Watch = nil
+		Self.DepthOverride = nil
+		return
+	end
+	local Now = os.clock()
+	local Health = Record.Humanoid.Health
+	local Watch = Self.Watch
+	if not Watch or Watch.Record ~= Record then
+		Self.Watch = {Record = Record, Health = Health, Since = Now, Last = Now, Resets = 0}
+		Self.DepthOverride = nil
+		return
+	end
+	local Gap = Now - Watch.Last
+	if Gap > 1 then
+		Watch.Since += Gap
+	end
+	Watch.Last = Now
+	if Health < Watch.Health - 0.001 then
+		Watch.Health = Health
+		Watch.Since = Now
+		Watch.Resets = 0
+		Self.DepthOverride = nil
+		return
+	end
+	if Health > Watch.Health then
+		Watch.Health = Health
+	end
+	if Now - Watch.Since < Self.WatchTimeout then
+		return
+	end
+	Watch.Resets += 1
+	Watch.Since = Now
+	local Attributes = {}
+	for Key, Value in Record.Model:GetAttributes() do
+		table.insert(Attributes, tostring(Key) .. "=" .. tostring(Value))
+	end
+	table.sort(Attributes)
+	local Busy = false
+	pcall(function()
+		Busy = Self.Native.Combat.busy() == true
+	end)
+	local Report = string.format("%s took no damage for %.0fs (reset %d) | combat busy=%s warping=%s possessed=%s slot=%s distance=%.0f hp=%.0f | attributes: %s", Record.Model.Name, Self.WatchTimeout, Watch.Resets, tostring(Busy), tostring(Player:GetAttribute("Warping")), tostring(Player.Character and Player.Character:GetAttribute("Possessed")), tostring(Self.Native.State.slot), (Record.Root.Position - Self.Root.Position).Magnitude, Health, table.concat(Attributes, ", "))
+	print("[Clover] " .. Report)
+	Self:Notify("Boss watch", string.format("No damage to %s for %.0fs. Reconnecting (try %d). Details are in the console (F9).", Record.Model.Name, Self.WatchTimeout, Watch.Resets), 8, "warn")
+	if Watch.Resets >= 2 then
+		Self.DepthOverride = math.min(Self.Depth, 2)
+	end
+	Self:StopMotion(true)
+	Self.SettleUntil = Now + 1.5
+	Self.NextStream = 0
+	Self:RequestStream(Record.Root.Position)
+end
+
 function Suite.Tick(Self)
 	if Self.Dead then
 		return
@@ -3624,6 +3723,7 @@ function Suite.Tick(Self)
 	if Self.Character ~= Character then
 		Self:CancelWork()
 		Self.Character = Character
+		Self.SettleUntil = os.clock() + 3
 	end
 	Self.Root = Root
 	Self.Humanoid = Humanoid
@@ -3639,6 +3739,11 @@ function Suite.Tick(Self)
 		return
 	end
 	local Pending = Self.PendingQuest
+	local Warping = Player:GetAttribute("Warping") == true
+	if Self.WasWarping and not Warping then
+		Self.SettleUntil = os.clock() + 2.5
+	end
+	Self.WasWarping = Warping
 	Self.Paused = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Self.Native.Kit.isHolding() or Self.Native.HubRules.blocked()
 	if not (Pending and Pending.Authorized) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
@@ -3716,10 +3821,17 @@ function Suite.Tick(Self)
 		Target = Self:FindEnemy(Root, AttackProfile, nil)
 	end
 	if Target then
+		if os.clock() < Self.SettleUntil then
+			Self.CombatStatus = "Settling after teleport"
+			return
+		end
+		Self:BossWatch(Target)
 		if not Self:UseSkills(Target, Root, AttackProfile) then
 			Self:Attack(Target, Root, AttackProfile)
 		end
 	else
+		Self.Watch = nil
+		Self.DepthOverride = nil
 		Self.CombatStatus = "Waiting for a visible enemy in native reach"
 	end
 end
@@ -4573,7 +4685,7 @@ do
 		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
 			Suite:Set("Aura", Value)
 		end)
-		Controls.Skills = Toggle(Combat, "Auto skills (Z X C V G F)", Suite.Flags.Skills, function(Value)
+		Controls.Skills = Toggle(Combat, "Auto skills (spam Z X C V G F)", Suite.Flags.Skills, function(Value)
 			Suite:Set("Skills", Value)
 		end)
 		Controls.SmartSwitch = Toggle(Combat, "Smart weapon switching", Suite.Flags.SmartSwitch, function(Value)
@@ -4613,10 +4725,16 @@ do
 		Controls.Depth = Slider(Combat, "Farm depth", 1, 50, Suite.Depth, 0.5, function(Value)
 			Suite:SetDepth(Value)
 		end)
-		Controls.SkillCooldown = Slider(Combat, "Skill cooldown estimate (sec)", 1, 30, Suite.SkillCooldown, 0.5, function(Value)
+		Controls.SkillCooldown = Slider(Combat, "Smart switch cooldown estimate (sec)", 1, 30, Suite.SkillCooldown, 0.5, function(Value)
 			Suite.SkillCooldown = Value
 		end)
-		Note(Combat, "Auto skills and smart switching work while Kill aura or a farm is on. Smart switching needs Auto skills, ignores the Attack slot, and cycles Grimoire, Melee and Sword once every skill on the current weapon is on cooldown. Set the cooldown estimate to match your skills. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F (do it once per weapon if their buttons differ).", 110)
+		Controls.SkillInterval = Slider(Combat, "Skill spam delay (sec)", 0.05, 1, Suite.SkillInterval, 0.05, function(Value)
+			Suite.SkillInterval = Value
+		end)
+		Controls.WatchTimeout = Slider(Combat, "Boss no-damage reset (sec, 0 = off)", 0, 60, Suite.WatchTimeout, 1, function(Value)
+			Suite.WatchTimeout = Value
+		end)
+		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching still cycles Grimoire, Melee and Sword using the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
 
 		-- Auto Farm (mobs and world bosses you pick)
 		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
