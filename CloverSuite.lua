@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.34",
+	Version = "2026-12-07.35",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -749,6 +749,9 @@ function Suite.LoadNative(Self)
 	Combat.aim = Self.AimAdapter
 	Self.QuestRemote = Quest
 	table.insert(Self.Connections, Dialog.OnClientEvent:Connect(function(Kind, City)
+		if Kind == "Envoy" and type(City) == "string" then
+			Self.EnvoyCity = City
+		end
 		local Pending = Self.PendingQuest
 		if Pending and Pending.Kind == "Accept" and Kind == "Quest" and City == Pending.Quest.city then
 			Pending.Authorized = true
@@ -4009,6 +4012,124 @@ function Suite.ButtonWatchStep(Self)
 end
 
 -- Dumps the game's travel/kingdom data so a kingdom teleport can be built from it.
+-- Kingdom travel: the game sends Travel:FireServer("go", <Kingdom>, <envoy city>) and then teleports to another place,
+-- which wipes this script. So we queue a reload for the next place first.
+Suite.Kingdoms = {"Clover", "Diamond", "Spade", "Heart"}
+
+function Suite.QueueReload(Self)
+	if Self.ReloadOnTeleport == false then
+		return false, "reload is turned off"
+	end
+	if type(queue_on_teleport) ~= "function" then
+		return false, "your executor has no queue_on_teleport"
+	end
+	local Ok, Exists = pcall(function()
+		return isfile("CloverSuite.lua")
+	end)
+	if not (Ok and Exists) then
+		return false, "CloverSuite.lua was not found in your executor's workspace folder"
+	end
+	local Queued = pcall(queue_on_teleport, 'task.wait(6) loadstring(readfile("CloverSuite.lua"))()')
+	return Queued, Queued and "queued" or "queue_on_teleport failed"
+end
+
+function Suite.GoKingdom(Self, Kingdom)
+	if Self.KingdomBusy then
+		Self:Notify("Kingdom", "Already working on a teleport.", 4, "warn")
+		return
+	end
+	if not Self.NativeReady then
+		Self:Notify("Kingdom", "The game systems are still loading.", 5, "warn")
+		return
+	end
+	if Self.Flags.Farm then
+		Self:Notify("Kingdom", "Turn the farm off first.", 5, "warn")
+		return
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("Travel", true)
+	if not Remote or not Remote:IsA("RemoteEvent") then
+		Self:Notify("Kingdom", "The game's Travel remote was not found.", 6, "error")
+		return
+	end
+	if tostring(Self.Native.Realm.current()) == Kingdom then
+		Self:Notify("Kingdom", "You are already in the " .. Kingdom .. " Kingdom.", 5, "warn")
+		return
+	end
+	Self.KingdomBusy = true
+	task.spawn(function()
+		local function Travelling()
+			local Value = Player:GetAttribute("Travelling")
+			return Value ~= nil and Value ~= false and Value ~= ""
+		end
+		local Reloaded, Why = Self:QueueReload()
+		local Cities = {}
+		local function Add(Id)
+			if type(Id) == "string" and Id ~= "" and not table.find(Cities, Id) then
+				table.insert(Cities, Id)
+			end
+		end
+		local function Attempt(City)
+			Self:DebugLog("kingdom: go " .. Kingdom .. " via " .. City)
+			pcall(function()
+				Remote:FireServer("go", Kingdom, City)
+			end)
+			local Until = os.clock() + 2.5
+			while os.clock() < Until and not Self.Dead do
+				if Travelling() then
+					return true
+				end
+				task.wait(0.2)
+			end
+			return false
+		end
+		local Done = false
+		Add(Self.EnvoyCity)
+		pcall(function()
+			for Index, City in Self.Native.World.cities do
+				Add(City.id)
+				Add(City.name)
+			end
+		end)
+		for Index, City in Cities do
+			if Self.Dead then
+				break
+			end
+			Done = Attempt(City)
+			if Done then
+				break
+			end
+		end
+		-- Not accepted from here: go to a Border Envoy, talk to it, then send the travel request.
+		if not Done and not Self.Dead then
+			local Character = Player.Character
+			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+			if Root then
+				local Prompt, At = Self:FindKeywordPrompt({"envoy"}, Root.Position, 4)
+				if Prompt and At then
+					Self:RequestStream(At)
+					Root.CFrame = CFrame.new(At + Vector3.new(0, 3, 0))
+					task.wait(0.8)
+					FirePrompt(Prompt)
+					task.wait(2)
+					if Self.EnvoyCity then
+						Done = Attempt(Self.EnvoyCity)
+					end
+				end
+			end
+		end
+		Self.KingdomBusy = false
+		if Self.Dead then
+			return
+		end
+		if Done then
+			Self:Notify("Kingdom", "Travelling to the " .. Kingdom .. " Kingdom." .. (Reloaded and " The script will start again by itself after you arrive." or ("\nNo auto re-run: " .. tostring(Why) .. ".")), 8, "success")
+		else
+			Self:Notify("Kingdom", "The game did not start the trip. Stand next to a Border Envoy and try again, or send me the debug log.", 8, "warn")
+		end
+	end)
+end
+
 function Suite.PrintTravelData(Self)
 	local Lines, Size = {}, 0
 	local function Add(Text)
@@ -5893,6 +6014,15 @@ do
 		Button(Travel, "Teleport to nearest selected boss", function()
 			Suite:TeleportNearest(Suite.SelectedBosses, "bosses")
 		end, "Go")
+		Note(Travel, "Kingdom travel: sends you to another kingdom like the Border Envoy does. The trip loads a new place, so the script is queued to start again automatically if your executor supports it.", 74)
+		for Index, Kingdom in Suite.Kingdoms do
+			Button(Travel, "Travel to the " .. Kingdom .. " Kingdom", function()
+				Suite:GoKingdom(Kingdom)
+			end, "Go")
+		end
+		Controls.ReloadOnTeleport = Toggle(Travel, "Re-run CloverSuite.lua after the trip", true, function(Value)
+			Suite.ReloadOnTeleport = Value
+		end)
 		Note(Travel, "Turn the farm off first. While it is running it moves your character itself.", 44)
 
 		-- Settings
