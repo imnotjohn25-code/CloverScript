@@ -28,6 +28,7 @@ local Preferences = Previous and {
 	AfkMethod = Previous.AfkMethod,
 	RaidName = Previous.RaidName,
 	RaidNpcSpot = Previous.RaidNpcSpot,
+	RaidCircleSpot = Previous.RaidCircleSpot,
 	RaidDepth = Previous.RaidDepth,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
@@ -37,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.26",
+	Version = "2026-12-07.27",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -154,6 +155,9 @@ if Preferences then
 	end
 	if type(Preferences.RaidDepth) == "number" and Preferences.RaidDepth == Preferences.RaidDepth then
 		Suite.RaidDepth = math.clamp(Preferences.RaidDepth, 0, 20)
+	end
+	if typeof(Preferences.RaidCircleSpot) == "Vector3" then
+		Suite.RaidCircleSpot = Preferences.RaidCircleSpot
 	end
 	if typeof(Preferences.RaidNpcSpot) == "Vector3" then
 		Suite.RaidNpcSpot = Preferences.RaidNpcSpot
@@ -3771,10 +3775,17 @@ end
 
 function Suite.SaveRaidSettings(Self)
 	local Spot = Self.RaidNpcSpot
-	if typeof(Spot) ~= "Vector3" then
+	local Circle = Self.RaidCircleSpot
+	if typeof(Spot) ~= "Vector3" and typeof(Circle) ~= "Vector3" then
 		return
 	end
-	local Data = {Spot = {Spot.X, Spot.Y, Spot.Z}}
+	local Data = {}
+	if typeof(Spot) == "Vector3" then
+		Data.Spot = {Spot.X, Spot.Y, Spot.Z}
+	end
+	if typeof(Circle) == "Vector3" then
+		Data.Circle = {Circle.X, Circle.Y, Circle.Z}
+	end
 	if Self:ConfigPrepare() then
 		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
 		if Ok then
@@ -3786,7 +3797,7 @@ function Suite.SaveRaidSettings(Self)
 end
 
 function Suite.LoadRaidSettings(Self)
-	if typeof(Self.RaidNpcSpot) == "Vector3" then
+	if typeof(Self.RaidNpcSpot) == "Vector3" and typeof(Self.RaidCircleSpot) == "Vector3" then
 		return
 	end
 	local Data
@@ -3806,9 +3817,24 @@ function Suite.LoadRaidSettings(Self)
 	else
 		Data = Environment.CloverRaid
 	end
-	if type(Data) == "table" and type(Data.Spot) == "table" and type(Data.Spot[1]) == "number" and type(Data.Spot[2]) == "number" and type(Data.Spot[3]) == "number" then
+	if type(Data) == "table" and type(Data.Spot) == "table" and type(Data.Spot[1]) == "number" and type(Data.Spot[2]) == "number" and type(Data.Spot[3]) == "number" and typeof(Self.RaidNpcSpot) ~= "Vector3" then
 		Self.RaidNpcSpot = Vector3.new(Data.Spot[1], Data.Spot[2], Data.Spot[3])
 	end
+	if type(Data) == "table" and type(Data.Circle) == "table" and type(Data.Circle[1]) == "number" and type(Data.Circle[2]) == "number" and type(Data.Circle[3]) == "number" and typeof(Self.RaidCircleSpot) ~= "Vector3" then
+		Self.RaidCircleSpot = Vector3.new(Data.Circle[1], Data.Circle[2], Data.Circle[3])
+	end
+end
+
+function Suite.SaveCircleSpot(Self)
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self:Notify("Auto Raid", "Character is not ready.", 5, "warn")
+		return
+	end
+	Self.RaidCircleSpot = Root.Position
+	Self:SaveRaidSettings()
+	Self:Notify("Auto Raid", string.format("Saved the raid circle spot (%.0f, %.0f, %.0f).", Root.Position.X, Root.Position.Y, Root.Position.Z), 5, "success")
 end
 
 function Suite.SaveRaidSpot(Self, Announce)
@@ -3968,8 +3994,32 @@ function Suite.RaidStart(Self, Root)
 		Self:Travel(Spot, true)
 		return nil
 	end
+	-- After the raid is chosen/confirmed, walk into the start circle and stand there until it begins.
+	if Start.Confirmed and typeof(Self.RaidCircleSpot) == "Vector3" then
+		if Now - Start.ConfirmedAt > 120 then
+			Self.RaidStarting = nil
+			Self.RaidNextStart = Now + 10
+			Self:DebugLog("raid: circle wait timed out")
+			return nil
+		end
+		if (Self.RaidCircleSpot - Root.Position).Magnitude > 4 then
+			Self.Status = "Auto Raid: walking into the raid circle"
+			Self:Travel(Self.RaidCircleSpot)
+		else
+			Self.Status = "Auto Raid: standing in the circle, waiting for the raid to begin"
+		end
+		return nil
+	end
 	-- Next to her: stop moving the character and use the dialogue.
 	Self:StopMotion(false)
+	if Start.Confirmed then
+		if Now - Start.ConfirmedAt > 60 then
+			Self.RaidStarting = nil
+			Self.RaidNextStart = Now + 10
+		end
+		Self.Status = "Auto Raid: confirmed, but no circle spot saved. Stand in the circle and press Save circle spot here."
+		return nil
+	end
 	if Now - Start.At > 45 then
 		Self.RaidStarting = nil
 		Self.RaidNextStart = Now + 20
@@ -3985,18 +4035,28 @@ function Suite.RaidStart(Self, Root)
 		Start.Name += 1
 		Start.Last = Now
 		Self.Status = "Auto Raid: chose " .. Name
+		Self:DebugLog("raid: clicked raid name " .. Name)
 		return nil
 	end
 	if Start.Name > 0 and Start.Go < 6 and Self:ClickWords(Self.RaidGoWords) then
 		Start.Go += 1
 		Start.Last = Now
+		Start.Confirmed = true
+		Start.ConfirmedAt = Now
 		Self.Status = "Auto Raid: confirming"
+		Self:DebugLog("raid: clicked confirm")
 		return nil
 	end
 	if Start.Name == 0 and Start.Dialog < 5 and Self:ClickContains({"raid"}) then
 		Start.Dialog += 1
 		Start.Last = Now
 		Self.Status = "Auto Raid: opened the Raids menu"
+		return nil
+	end
+	if Start.Name > 0 and not Start.Confirmed and Now - Start.Last > 3 then
+		Start.Confirmed = true
+		Start.ConfirmedAt = Now
+		Self:DebugLog("raid: no more buttons after choosing the raid, treating it as confirmed")
 		return nil
 	end
 	if Now - Start.Talked > 4 then
@@ -5437,6 +5497,9 @@ do
 		Suite.RaidNameBox:Set(Suite.RaidName)
 		Button(Raid, "Save Rhoswen spot here", function()
 			Suite:SaveRaidSpot(true)
+		end, "Save")
+		Button(Raid, "Save circle spot here (stand in the start circle)", function()
+			Suite:SaveCircleSpot()
 		end, "Save")
 		Controls.RaidDepth = Slider(Raid, "Raid depth below enemies (0 = stand normally)", 0, 20, Suite.RaidDepth, 0.5, function(Value)
 			Suite.RaidDepth = Value
