@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.35",
+	Version = "2026-12-07.36",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -786,6 +786,7 @@ function Suite.TrackEnemy(Self, Model)
 			end
 			table.clear(Record.Connections)
 			Self.Enemies[Model] = nil
+			Self.IgnoreEnemy[Record] = nil
 			if Self.Target == Record then
 				Self.Target = nil
 			end
@@ -1013,7 +1014,7 @@ function Suite.ScanSkillButtons(Self)
 	if os.clock() < (Self.NextButtonScan or 0) then
 		return
 	end
-	Self.NextButtonScan = os.clock() + 3
+	Self.NextButtonScan = os.clock() + 6
 	local Found = {}
 	local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
 	if PlayerGui then
@@ -1481,7 +1482,7 @@ function Suite.ScanOutsideEnemies(Self)
 	if os.clock() < Self.NextRushScan then
 		return
 	end
-	Self.NextRushScan = os.clock() + 3
+	Self.NextRushScan = os.clock() + 4
 	for Index, Object in workspace:GetDescendants() do
 		if Object:IsA("Model") and not Self.Enemies[Object] and type(Object:GetAttribute("EnemyId")) == "string" and Object:FindFirstChildOfClass("Humanoid") and not Players:GetPlayerFromCharacter(Object) then
 			Self:TrackEnemy(Object)
@@ -1611,7 +1612,7 @@ end
 function Suite.FindChest(Self, Position)
 	local Now = os.clock()
 	if Now >= (Self.NextChestScan or 0) then
-		Self.NextChestScan = Now + 2
+		Self.NextChestScan = Now + 5
 		local List = {}
 		for Index, Object in workspace:GetDescendants() do
 			if Object:IsA("ProximityPrompt") and ChestLike(Object) then
@@ -1619,6 +1620,11 @@ function Suite.FindChest(Self, Position)
 			end
 		end
 		Self.ChestCache = List
+	end
+	for Prompt in Self.ChestDone do
+		if not Prompt.Parent then
+			Self.ChestDone[Prompt] = nil
+		end
 	end
 	local Best, BestPosition, Cost
 	for Index, Prompt in Self.ChestCache or {} do
@@ -1688,139 +1694,10 @@ function Suite.FindAnyEnemy(Self, Position, Radius, MinionsFirst)
 end
 
 -- Auto puzzle prompts: levers, oil, lamps, braziers, doors, altars ... (anything that is not a shop, NPC or exit)
-local PuzzleSkipWords = {"exit", "leave", "quit", "abandon", "return", "shop", "merchant", "trade", "talk", "quest", "npc", "trainer", "teacher", "vote", "invite", "party", "respawn", "teleport", "travel", "warp", "town", "lobby", "home"}
-local PuzzleSkipFolders = {"NPCs", "Townsfolk", "RegionNPCs", "TeacherNpcs", "Familiars", "Enemies"}
-local LanternWords = {"lantern", "lamp", "torch"}
-
-local function PuzzleAllowed(Prompt)
-	if ChestLike(Prompt) then
-		return false
-	end
-	local Model = Prompt:FindFirstAncestorOfClass("Model")
-	if Model and Model:FindFirstChildOfClass("Humanoid") then
-		return false
-	end
-	for Index, Name in PuzzleSkipFolders do
-		local Folder = workspace:FindFirstChild(Name)
-		if Folder and Prompt:IsDescendantOf(Folder) then
-			return false
-		end
-	end
-	local Texts = {Prompt.ActionText, Prompt.ObjectText}
-	local Current = Prompt.Parent
-	for Depth = 1, 3 do
-		if Current and Current ~= workspace then
-			table.insert(Texts, Current.Name)
-			Current = Current.Parent
-		end
-	end
-	for Index, Text in Texts do
-		local Lower = string.lower(tostring(Text))
-		for Order, Word in PuzzleSkipWords do
-			if string.find(Lower, Word, 1, true) then
-				return false
-			end
-		end
-	end
-	return true
-end
-
-function Suite.FindPuzzlePrompt(Self, Position)
-	local Now = os.clock()
-	if Now >= (Self.NextPuzzleScan or 0) then
-		Self.NextPuzzleScan = Now + 2
-		local List = {}
-		for Index, Object in workspace:GetDescendants() do
-			if Object:IsA("ProximityPrompt") and PuzzleAllowed(Object) then
-				table.insert(List, Object)
-			end
-		end
-		Self.PuzzleCache = List
-	end
-	local Best, BestPosition, Cost, BestScore
-	for Index, Prompt in Self.PuzzleCache or {} do
-		if Prompt.Parent and Prompt.Enabled and (Self.PuzzleAttempts[Prompt] or 0) < 4 and Now >= (Self.PuzzleNext[Prompt] or 0) then
-			local At = PromptPosition(Prompt)
-			if At then
-				local Distance = (At - Position).Magnitude
-				local Score = Self.Flags.Hints and Self:PromptScore(Prompt) or 0
-				if Distance <= Self.PuzzleRange and (not Best or Score > BestScore or Score == BestScore and Distance < Cost) then
-					Best = Prompt
-					BestPosition = At
-					Cost = Distance
-					BestScore = Score
-				end
-			end
-		end
-	end
-	return Best, BestPosition
-end
 
 -- Equips and uses a lantern / lamp / torch tool if you have one.
-function Suite.UseLantern(Self)
-	local Now = os.clock()
-	if Now < (Self.NextLantern or 0) then
-		return
-	end
-	local Character = Player.Character
-	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-	if not Humanoid then
-		return
-	end
-	local Found
-	for Index, Container in {Character, Player:FindFirstChildOfClass("Backpack")} do
-		if Container and not Found then
-			for Order, Child in Container:GetChildren() do
-				if Child:IsA("Tool") then
-					local Lower = string.lower(Child.Name)
-					for Position, Word in LanternWords do
-						if string.find(Lower, Word, 1, true) then
-							Found = Child
-						end
-					end
-				end
-			end
-		end
-	end
-	if not Found then
-		return
-	end
-	Self.NextLantern = Now + 4
-	if Found.Parent ~= Character then
-		pcall(Humanoid.EquipTool, Humanoid, Found)
-	end
-	task.delay(0.3, function()
-		if Found.Parent then
-			pcall(Found.Activate, Found)
-		end
-	end)
-end
-
 -- Interacts with the nearest untried puzzle prompt. Returns true while busy.
-function Suite.PuzzleTick(Self, Root)
-	local Now = os.clock()
-	if Now < Self.PuzzleBusyUntil then
-		return true
-	end
-	local Prompt, At = Self:FindPuzzlePrompt(Root.Position)
-	if not Prompt then
-		return false
-	end
-	Self.PuzzleAttempts[Prompt] = (Self.PuzzleAttempts[Prompt] or 0) + 1
-	Self.PuzzleNext[Prompt] = Now + 15
-	Self:RequestStream(At)
-	Self:MoveTo(At + Vector3.new(0, 3, 0))
-	FirePrompt(Prompt)
-	Self:UseLantern()
-	Self.PuzzleBusyUntil = Now + 1.5
-	Self.Status = string.format("Dungeon: using %s (try %d)", tostring(Prompt.ActionText ~= "" and Prompt.ActionText or Prompt.Parent and Prompt.Parent.Name or "prompt"), Self.PuzzleAttempts[Prompt])
-	return true
-end
-
 -- Starwell auto farm: enter the dungeon, clear it, leave, repeat --------------
-Suite.StarwellEnterWords = {"enter", "start", "confirm", "ready", "begin", "play", "yes", "go"}
-Suite.StarwellLeaveWords = {"leave", "exit", "claim", "collect", "continue", "finish", "return", "confirm", "ok", "yes"}
-Suite.StarwellExitPrompts = {"exit", "leave", "claim", "collect", "finish", "return", "complete"}
 Suite.ScanWords = {"starwell", "dungeon", "raid", "portal", "instance", "queue", "lobby", "party", "teleport"}
 
 function Suite.HasWord(Self, Text, Words)
@@ -1833,22 +1710,13 @@ function Suite.HasWord(Self, Text, Words)
 	return nil
 end
 
-function Suite.EntranceWordNow(Self)
-	local Text = Self.EntranceInput and Self.EntranceInput:Get() or ""
-	Text = string.lower(string.match(Text, "^%s*(.-)%s*$") or "")
-	if Text == "" then
-		return "starless"
-	end
-	return Text
-end
-
 -- Nearest enabled prompt whose text or nearby parent names contain one of the words.
 function Suite.FindKeywordPrompt(Self, Words, Position, Depth)
 	local Now = os.clock()
 	local Key = table.concat(Words, ",") .. ":" .. tostring(Depth)
-	if Now >= (Self.NextKeywordScan or 0) or Self.KeywordKey ~= Key then
-		Self.NextKeywordScan = Now + 2
-		Self.KeywordKey = Key
+	Self.KeywordCaches = Self.KeywordCaches or {}
+	local Entry = Self.KeywordCaches[Key]
+	if not Entry or Now >= Entry.Expires then
 		local List = {}
 		for Index, Object in workspace:GetDescendants() do
 			if Object:IsA("ProximityPrompt") and not ChestLike(Object) then
@@ -1865,10 +1733,11 @@ function Suite.FindKeywordPrompt(Self, Words, Position, Depth)
 				end
 			end
 		end
-		Self.KeywordCache = List
+		Entry = {Expires = Now + 3, List = List}
+		Self.KeywordCaches[Key] = Entry
 	end
 	local Best, BestPosition, Cost
-	for Index, Prompt in Self.KeywordCache or {} do
+	for Index, Prompt in Entry.List do
 		if Prompt.Parent and Prompt.Enabled then
 			local At = PromptPosition(Prompt)
 			if At then
@@ -1885,6 +1754,17 @@ function Suite.FindKeywordPrompt(Self, Words, Position, Depth)
 end
 
 function Suite.FindNamedPosition(Self, Word)
+	Self.NamedCache = Self.NamedCache or {}
+	local Cached = Self.NamedCache[Word]
+	if Cached and os.clock() < Cached.Expires then
+		return Cached.Position
+	end
+	local Found = Self:ScanNamedPosition(Word)
+	Self.NamedCache[Word] = {Expires = os.clock() + (Found and 30 or 8), Position = Found}
+	return Found
+end
+
+function Suite.ScanNamedPosition(Self, Word)
 	for Index, Object in workspace:GetDescendants() do
 		if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Word, 1, true) then
 			if Object:IsA("BasePart") then
@@ -1934,148 +1814,6 @@ function Suite.ClickWords(Self, Words)
 		end
 	end
 	return false
-end
-
-function Suite.StarwellReset(Self)
-	Self.Run = nil
-	Self.FightRecord = nil
-	Self.Target = nil
-	table.clear(Self.ChestDone)
-	table.clear(Self.PuzzleAttempts)
-	table.clear(Self.PuzzleNext)
-	table.clear(Self.IgnoreEnemy)
-	Self.ChestCache = nil
-	Self.PuzzleCache = nil
-	Self.ChestBusyUntil = 0
-	Self.PuzzleBusyUntil = 0
-	Self.NextChest = 0
-	Self.HintDone = {}
-	Self.HintObjects = nil
-end
-
-function Suite.StarwellLeave(Self, SW, Now)
-	if Now < SW.NextExit then
-		Self.Status = "Starwell: cleared, waiting to leave"
-		return
-	end
-	SW.NextExit = Now + 5
-	SW.ExitTries += 1
-	Self:ClickWords(Self.StarwellLeaveWords)
-	local Prompt, At = Self:FindKeywordPrompt(Self.StarwellExitPrompts, Self.Root.Position, 3)
-	if Prompt then
-		Self:RequestStream(At)
-		Self:MoveTo(At + Vector3.new(0, 3, 0))
-		Self:StopMotion(false)
-		FirePrompt(Prompt)
-		SW.LeaveAt = Now
-		Self.Status = "Starwell: cleared, leaving"
-		return
-	end
-	Self.Status = "Starwell: cleared. No exit prompt found (try " .. SW.ExitTries .. ")"
-	if SW.ExitTries == 3 then
-		Self:Notify("Starwell", "Cleared, but I could not find an exit. Leave by hand (or press Scan inside the dungeon and send me the report).", 8, "warn")
-	end
-end
-
-function Suite.StarwellTick(Self, Profile, AttackProfile)
-	local Now = os.clock()
-	local SW = Self.SW
-	if not SW then
-		SW = {Phase = "Enter", Last = Self.Root.Position, Runs = 0, EnterAt = 0, EnterTries = 0, LeaveAt = 0, NextClick = 0, NextTry = 0, NextExit = 0, ExitTries = 0}
-		Self.SW = SW
-		Self:StarwellReset()
-	end
-	-- The game sets the Dungeon attribute while you are inside a dungeon.
-	local Dungeon = Player:GetAttribute("Dungeon")
-	local Inside = type(Dungeon) == "string" and Dungeon ~= ""
-	if Inside and SW.Phase == "Enter" then
-		SW.Phase = "Inside"
-		SW.InsideAt = Now
-		SW.IdleSince = nil
-		SW.ExitTries = 0
-		SW.EnterTries = 0
-		SW.LeaveAt = 0
-		Self:StarwellReset()
-		Self:Notify("Starwell", "Inside " .. Dungeon .. ". Clearing it...", 5, "success")
-	elseif not Inside and SW.Phase == "Inside" and Now - (SW.InsideAt or Now) > 5 then
-		SW.Phase = "Enter"
-		SW.Runs += 1
-		SW.EnterAt = 0
-		SW.IdleSince = nil
-		Self:StarwellReset()
-		Self:Notify("Starwell", "Run " .. SW.Runs .. " finished. Going back in...", 5, "success")
-	end
-
-	if SW.Phase == "Enter" then
-		Self:StopFollowing()
-		if SW.EnterAt > 0 and Now - SW.EnterAt < 12 then
-			if Now >= SW.NextClick then
-				SW.NextClick = Now + 1
-				Self:ClickWords(Self.StarwellEnterWords)
-			end
-			Self.Status = "Starwell: entering... (runs done: " .. SW.Runs .. ")"
-			return nil
-		end
-		local Word = Self:EntranceWordNow()
-		local Prompt, At = Self:FindKeywordPrompt({Word}, Self.Root.Position, 2)
-		if Prompt then
-			Self.LastSeen["starwell:entrance"] = At
-			Self:RequestStream(At)
-			Self:MoveTo(At + Vector3.new(0, 3, 0))
-			Self:StopMotion(false)
-			FirePrompt(Prompt)
-			SW.EnterAt = Now
-			SW.EnterTries += 1
-			Self.Status = "Starwell: entrance used"
-			if SW.EnterTries == 4 then
-				Self:Notify("Starwell", "I used the entrance 4 times but nothing changed. Press Scan next to the entrance and send me the report.", 9, "warn")
-			end
-			return nil
-		end
-		local Known = Self.LastSeen["starwell:entrance"]
-		if not Known and Now >= SW.NextTry then
-			SW.NextTry = Now + 4
-			local Found = Self:FindNamedPosition(Word)
-			if Found then
-				Self.LastSeen["starwell:entrance"] = Found
-				Known = Found
-			end
-		end
-		if Known then
-			if Now >= SW.NextTry then
-				SW.NextTry = Now + 4
-				Self:Travel(Known)
-			end
-			Self.Status = "Starwell: loading the entrance area"
-		else
-			Self.Status = "Starwell: entrance not found. Stand near the Starwell entrance in Heart once, or change the entrance keyword."
-		end
-		return nil
-	end
-
-	-- Inside the dungeon
-	if SW.LeaveAt > 0 and Now - SW.LeaveAt < 12 then
-		Self:StopFollowing()
-		if Now >= SW.NextClick then
-			SW.NextClick = Now + 1
-			Self:ClickWords(Self.StarwellLeaveWords)
-		end
-		Self.Status = "Starwell: leaving..."
-		return nil
-	end
-	local Target = Self:DungeonTick(Profile, AttackProfile)
-	local Cleared = Target == nil and string.find(tostring(Self.Status), "cleared", 1, true) ~= nil
-	if Cleared then
-		SW.IdleSince = SW.IdleSince or Now
-		if Now - SW.IdleSince >= Self.StarwellDelay then
-			Self:StarwellLeave(SW, Now)
-		else
-			Self.Status = string.format("Starwell: looks cleared, leaving in %ds", math.ceil(Self.StarwellDelay - (Now - SW.IdleSince)))
-		end
-	else
-		SW.IdleSince = nil
-	end
-	return Target
 end
 
 -- Compact dungeon report, kept under about 6000 characters so it fits in one chat message.
@@ -2373,7 +2111,6 @@ end
 -- Dungeon hints: the dungeon shows tips on screen. Prompts that match the hint words are used first.
 Suite.HintWords = {"hint", "tip", "objective", "find", "light", "lantern", "lamp", "torch", "oil", "lever", "switch", "button", "solve", "puzzle", "defeat", "kill", "clear", "open", "collect", "activate", "push", "pull", "place", "fill", "burn", "brazier", "key", "door", "gate", "chasm", "bridge", "statue", "altar", "order", "sequence", "step", "reach"}
 Suite.HintStopList = {"the", "and", "with", "from", "that", "this", "your", "you", "for", "all", "are", "into", "then", "need", "must", "can", "will", "have", "use", "when", "them", "they", "each", "some", "more"}
-Suite.HintNouns = {"chasm", "abyss", "pit", "gap", "bridge", "altar", "pedestal", "statue", "brazier", "mirror"}
 
 function Suite.ReadHints(Self)
 	local Now = os.clock()
@@ -2414,29 +2151,6 @@ function Suite.ReadHints(Self)
 	return List
 end
 
-function Suite.PromptScore(Self, Prompt)
-	local Terms = Self.HintTerms
-	if not Terms or next(Terms) == nil then
-		return 0
-	end
-	local Texts = {Prompt.ActionText, Prompt.ObjectText}
-	local Current = Prompt.Parent
-	for Depth = 1, 3 do
-		if Current and Current ~= workspace then
-			table.insert(Texts, Current.Name)
-			Current = Current.Parent
-		end
-	end
-	local Lower = string.lower(table.concat(Texts, " "))
-	local Score = 0
-	for Term in Terms do
-		if string.find(Lower, Term, 1, true) then
-			Score += 1
-		end
-	end
-	return Score
-end
-
 function Suite.ShowHints(Self)
 	Self.NextHintScan = 0
 	local Hints = Self:ReadHints()
@@ -2448,158 +2162,7 @@ function Suite.ShowHints(Self)
 end
 
 -- Finds a named object (a chasm, an altar ...) that a hint talks about.
-function Suite.FindHintObject(Self, Noun, Position)
-	local Now = os.clock()
-	Self.HintObjects = Self.HintObjects or {}
-	local Entry = Self.HintObjects[Noun]
-	if not Entry or Now >= Entry.Expires then
-		local List = {}
-		for Index, Object in workspace:GetDescendants() do
-			if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Noun, 1, true) then
-				local Skip = Object:IsA("Model") and Object:FindFirstChildOfClass("Humanoid") ~= nil
-				for Order, Name in PuzzleSkipFolders do
-					local Folder = workspace:FindFirstChild(Name)
-					if Folder and Object:IsDescendantOf(Folder) then
-						Skip = true
-					end
-				end
-				if not Skip then
-					table.insert(List, Object)
-					if #List >= 40 then
-						break
-					end
-				end
-			end
-		end
-		Entry = {List = List, Expires = Now + 5}
-		Self.HintObjects[Noun] = Entry
-	end
-	local Best, BestPosition, Cost
-	for Index, Object in Entry.List do
-		if Object.Parent and (Self.HintDone[Object] or 0) < 2 then
-			local At
-			if Object:IsA("BasePart") then
-				At = Object.Position
-			else
-				local Ok, Pivot = pcall(Object.GetPivot, Object)
-				At = Ok and Pivot.Position or nil
-			end
-			if At then
-				local Distance = (At - Position).Magnitude
-				if not Cost or Distance < Cost then
-					Best = Object
-					BestPosition = At
-					Cost = Distance
-				end
-			end
-		end
-	end
-	return Best, BestPosition
-end
-
 -- Goes to the place a hint mentions, uses a prompt next to it and the lantern. Returns true while busy.
-function Suite.HintTick(Self, Root)
-	local Now = os.clock()
-	if Now < (Self.HintBusyUntil or 0) then
-		return true
-	end
-	if Now < (Self.NextHintTarget or 0) or not Self.Hints or #Self.Hints == 0 then
-		return false
-	end
-	Self.NextHintTarget = Now + 3
-	Self.HintDone = Self.HintDone or {}
-	local Joined = string.lower(table.concat(Self.Hints, " "))
-	for Index, Noun in Self.HintNouns do
-		if string.find(Joined, Noun, 1, true) then
-			local Object, At = Self:FindHintObject(Noun, Root.Position)
-			if Object then
-				Self.HintDone[Object] = (Self.HintDone[Object] or 0) + 1
-				Self:RequestStream(At)
-				Self:MoveTo(At + Vector3.new(0, 5, 0))
-				local Near, Cost
-				for Order, Prompt in Self.PuzzleCache or {} do
-					if Prompt.Parent and Prompt.Enabled then
-						local PromptAt = PromptPosition(Prompt)
-						if PromptAt then
-							local Distance = (PromptAt - At).Magnitude
-							if Distance <= 20 and (not Cost or Distance < Cost) then
-								Near = Prompt
-								Cost = Distance
-							end
-						end
-					end
-				end
-				if Near then
-					FirePrompt(Near)
-				end
-				Self:UseLantern()
-				Self.HintBusyUntil = Now + 2
-				Self.Status = "Dungeon: following the hint (" .. Noun .. ")"
-				return true
-			end
-		end
-	end
-	return false
-end
-
-function Suite.DungeonTick(Self, Profile, AttackProfile)
-	Self.PendingQuest = nil
-	Self:CloseDialog()
-	local Now = os.clock()
-	if not Self.Run then
-		Self.Run = {Started = Now}
-		Self.HintDone = {}
-		Self.HintObjects = nil
-		Self:Notify("Dungeon", "Auto dungeon: fighting every enemy, opening chests and following the hints.", 6, "success")
-	end
-	if Self.Flags.Hints then
-		Self:ReadHints()
-	end
-	Self:ScanOutsideEnemies()
-	local Record = Self:FindAnyEnemy(Self.Root.Position, 3000, true)
-	if Record then
-		if Self.FightRecord ~= Record then
-			Self.FightRecord = Record
-			Self.FightSince = Now
-		elseif Now - Self.FightSince > 120 then
-			Self.IgnoreEnemy[Record] = Now + 60
-			Self.FightRecord = nil
-			Record = nil
-		end
-	else
-		Self.FightRecord = nil
-	end
-	Self.Target = Record
-	if Record then
-		Self:RequestStream(Record.Root.Position)
-		if not Self:EnsureMotion() then
-			Self.Status = "Waiting for character movement control"
-			return nil
-		end
-		Self.Motion.Target = Record
-		Self.Motion.Profile = AttackProfile
-		Self:MotionStep()
-		Self.Status = "Dungeon: fighting " .. Record.Model.Name
-		return Record
-	end
-	Self:StopFollowing()
-	if not Self:EnsureMotion() then
-		Self.Status = "Waiting for character movement control"
-		return nil
-	end
-	if Self:ChestTick(Self.Root) then
-		return nil
-	end
-	if Self.Flags.Puzzles and Self:PuzzleTick(Self.Root) then
-		return nil
-	end
-	if Self.Flags.Hints and Self:HintTick(Self.Root) then
-		return nil
-	end
-	Self.Status = "Dungeon: nothing left to fight, open or use. It looks cleared."
-	return nil
-end
-
 function Suite.ChooseQuest(Self, Profile)
 	local Best
 	local CurrentRealm = Self.Native.Realm.current()
@@ -3253,7 +2816,7 @@ local TargetsFile = "CloverAdventure/targets.json"
 
 function Suite.SaveKnownTargets(Self)
 	Self.TargetsSaveDirty = false
-	Self.NextTargetSave = os.clock() + 15
+	Self.NextTargetSave = os.clock() + 60
 	local Enemies, Positions = {}, {}
 	for Id, Info in Self.EnemyInfo do
 		local Realm = Info.Realm
@@ -3739,6 +3302,11 @@ table.insert(Suite.Connections, Player.Idled:Connect(function()
 end))
 
 function Suite.UpdateStatus(Self)
+	local Clock = os.clock()
+	if Clock < (Self.NextStatusUpdate or 0) then
+		return
+	end
+	Self.NextStatusUpdate = Clock + 0.25
 	if Self.Flags.Farm and Self.Mode == "Raid" and Self.Status ~= Self.LastLoggedStatus then
 		Self.LastLoggedStatus = Self.Status
 		if not string.find(tostring(Self.Status), "wave ", 1, true) then
@@ -3758,12 +3326,16 @@ function Suite.UpdateStatus(Self)
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
 		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Raid = "Auto Raid", Quest = "Auto Quest"}
-		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
+		local Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
+		if Label.Text ~= Text then
+			Label.Text = Text
+		end
 	end
 end
 
 -- Auto Raid: talk to Warden Rhoswen Ashe, fight the waves, leave through the portal, repeat ----
 Suite.RaidNpcWords = {"rhoswen", "warden"}
+Suite.RaidLeaveWords = {"leave", "exit", "claim", "collect", "continue", "finish", "return", "ok"}
 Suite.RaidExitWords = {"portal", "exit", "leave", "return", "depart"}
 Suite.RaidGoWords = {"start", "enter", "begin", "confirm", "ready", "accept", "yes"}
 
@@ -3973,7 +3545,7 @@ function Suite.ButtonWatchStep(Self)
 	if Now < (Self.NextButtonWatch or 0) then
 		return
 	end
-	Self.NextButtonWatch = Now + 0.4
+	Self.NextButtonWatch = Now + 0.7
 	local Gui = Player:FindFirstChildOfClass("PlayerGui")
 	if not Gui then
 		return
@@ -4243,8 +3815,11 @@ end
 -- Fights every enemy that is loaded (minions first, the boss last).
 function Suite.RaidFight(Self, AttackProfile)
 	local Now = os.clock()
-	Self:ScanOutsideEnemies()
 	local Record = Self:FindAnyEnemy(Self.Root.Position, 3000, true)
+	if not Record then
+		Self:ScanOutsideEnemies()
+		Record = Self:FindAnyEnemy(Self.Root.Position, 3000, true)
+	end
 	if Record then
 		if Self.FightRecord ~= Record then
 			Self.FightRecord = Record
@@ -4485,19 +4060,25 @@ function Suite.RaidStart(Self, Root)
 	end
 	-- The raid menu is open: the game already remembers the raid, so just press START RAID.
 	if Self.RaidMenuAt and Now - Self.RaidMenuAt < 30 then
-		if Now - Start.Sent >= 1.5 and Self:ClickWords({"start raid"}) then
-			Start.Sent = Now
-			Self:DebugLog("raid: clicked START RAID")
+		if Now - Start.Sent >= 1.5 and Now >= (Start.NextScan or 0) then
+			Start.NextScan = Now + 0.5
+			if Self:ClickWords({"start raid"}) then
+				Start.Sent = Now
+				Self:DebugLog("raid: clicked START RAID")
+			end
 		end
 		Self.Status = "Auto Raid: pressing START RAID"
 		return nil
 	end
 	-- Dialogue: click RAIDS, or send it straight to the server.
-	if Now - Start.Opened >= 1.2 and Self:ClickWords({"raids"}) then
-		Start.Opened = Now
-		Self:DebugLog("raid: clicked RAIDS")
-		Self.Status = "Auto Raid: chose Raids"
-		return nil
+	if Now - Start.Opened >= 1.2 and Now >= (Start.NextScan or 0) then
+		Start.NextScan = Now + 0.4
+		if Self:ClickWords({"raids"}) then
+			Start.Opened = Now
+			Self:DebugLog("raid: clicked RAIDS")
+			Self.Status = "Auto Raid: chose Raids"
+			return nil
+		end
 	end
 	if Now - Start.Talked > 5 then
 		Start.Talked = Now
@@ -4557,7 +4138,7 @@ function Suite.RaidLeave(Self, Root)
 		return nil
 	end
 	Self.RaidNextExit = Now + 4
-	Self:ClickWords(Self.StarwellLeaveWords)
+	Self:ClickWords(Self.RaidLeaveWords)
 	local Prompt, At = Self:FindKeywordPrompt(Self.RaidExitWords, Root.Position, 3)
 	if Prompt then
 		Self:RequestStream(At)
@@ -5027,6 +4608,13 @@ do
 				return
 			end
 			WithIdentity(function()
+			local Existing = Toasts:GetChildren()
+			while #Existing > 5 do
+				local Oldest = table.remove(Existing, 1)
+				if Oldest:IsA("Frame") then
+					Oldest:Destroy()
+				end
+			end
 			local Colors = {warn = Theme.Warn, error = Theme.Danger, success = Theme.Good}
 			local Toast = New("Frame", {
 				Size = UDim2.new(1, 0, 0, 0),
