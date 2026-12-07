@@ -38,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.27",
+	Version = "2026-12-07.28",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3906,6 +3906,54 @@ function Suite.ClickContains(Self, Words)
 	return false
 end
 
+-- Button watcher: logs every button (and NPC dialogue text) the moment it becomes visible.
+function Suite.ButtonWatchStep(Self)
+	if not Self.WatchButtons then
+		Self.ButtonSeen = nil
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.NextButtonWatch or 0) then
+		return
+	end
+	Self.NextButtonWatch = Now + 0.4
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if not Gui then
+		return
+	end
+	Self.SpyBegan = Self.SpyBegan or Now
+	local Current = {}
+	local Previous = Self.ButtonSeen
+	for Index, Object in Gui:GetDescendants() do
+		if Object:IsA("GuiButton") and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
+			local Text = Object:IsA("TextButton") and Object.Text or ""
+			if Text == "" then
+				local Child = Object:FindFirstChildWhichIsA("TextLabel", true)
+				Text = Child and Child.Text or ""
+			end
+			Current[Object] = true
+			if Previous and not Previous[Object] then
+				Self:SpyAdd(string.format("BUTTON text=%q name=%s path=%s", string.sub(Text, 1, 40), Object.Name, Object:GetFullName()))
+			end
+		elseif Object:IsA("TextLabel") and Object.Text ~= "" and #Object.Text <= 120 and EffectivelyVisible(Object) and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) then
+			local Dialogue = false
+			for Order, Tagged in CollectionService:GetTagged("NpcDialogue") do
+				if Object:IsDescendantOf(Tagged) then
+					Dialogue = true
+					break
+				end
+			end
+			if Dialogue then
+				Current[Object] = true
+				if Previous and not Previous[Object] then
+					Self:SpyAdd(string.format("DIALOGUE TEXT %q <%s>", string.sub(Object.Text, 1, 80), Object.Name))
+				end
+			end
+		end
+	end
+	Self.ButtonSeen = Current
+end
+
 function Suite.PrintButtons(Self)
 	local Gui = Player:FindFirstChildOfClass("PlayerGui")
 	if not Gui then
@@ -5362,6 +5410,14 @@ do
 		Button(Home, "Show enemies around me", function()
 			Suite:ListLoaded()
 		end, "Show")
+		Controls.WatchButtons = Toggle(Home, "Button watcher (logs every button/dialogue as it appears)", false, function(Value)
+			Suite.WatchButtons = Value
+			Suite.ButtonSeen = nil
+			if Value then
+				Suite:SpyAdd("button watcher started")
+				Suite:Notify("Button watcher", "On. Now do the steps by hand, then press Copy debug log.", 6, "success")
+			end
+		end)
 		Button(Home, "Print visible buttons", function()
 			Suite:PrintButtons()
 		end, "Print")
@@ -5799,6 +5855,7 @@ task.spawn(function()
 		pcall(Suite.UpdateStatus, Suite)
 		pcall(Suite.AntiAfkStep, Suite)
 		pcall(Suite.LearnCheck, Suite)
+		pcall(Suite.ButtonWatchStep, Suite)
 		task.wait((Suite.Flags.Farm or Suite.Flags.Aura or Suite.Flags.Chests) and 0.1 or 0.5)
 	end
 end)
