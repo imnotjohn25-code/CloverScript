@@ -38,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.31",
+	Version = "2026-12-07.32",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4053,7 +4053,7 @@ function Suite.RaidFight(Self, AttackProfile)
 end
 
 function Suite.RaidProperName(Self)
-	local Name = Self.RaidNameBox and Self.RaidNameBox:Get() or Self.RaidName
+	local Name = Self.RaidName
 	Name = string.match(tostring(Name), "^%s*(.-)%s*$") or ""
 	for Index, Known in {"Tidal", "Tempest", "Eclipse", "Inferno"} do
 		if string.lower(Known) == string.lower(Name) then
@@ -4120,15 +4120,13 @@ function Suite.RaidStart(Self, Root)
 		Self:Notify("Auto Raid", "The raid did not start. Turn on Remote spy, start one by hand and send me the log.", 9, "warn")
 		return nil
 	end
-	-- The raid menu is open (or was just opened): choose the raid and start it.
+	-- The raid menu is open: the game already remembers the raid, so just press START RAID.
 	if Self.RaidMenuAt and Now - Self.RaidMenuAt < 30 then
-		if Now - Start.Sent >= 2.5 and Self.RaidRemote then
+		if Now - Start.Sent >= 1.5 and Self:ClickWords({"start raid"}) then
 			Start.Sent = Now
-			local Name = Self:RaidProperName()
-			Self:DebugLog("raid: sending start " .. Name)
-			pcall(Self.RaidRemote.FireServer, Self.RaidRemote, "start", Name)
+			Self:DebugLog("raid: clicked START RAID")
 		end
-		Self.Status = "Auto Raid: starting " .. Self:RaidProperName()
+		Self.Status = "Auto Raid: pressing START RAID"
 		return nil
 	end
 	-- Dialogue: click RAIDS, or send it straight to the server.
@@ -4664,6 +4662,7 @@ do
 			if Self.Dead or not Toasts.Parent then
 				return
 			end
+			WithIdentity(function()
 			local Colors = {warn = Theme.Warn, error = Theme.Danger, success = Theme.Good}
 			local Toast = New("Frame", {
 				Size = UDim2.new(1, 0, 0, 0),
@@ -4690,6 +4689,7 @@ do
 				if Toast.Parent then
 					Toast:Destroy()
 				end
+			end)
 			end)
 		end
 
@@ -5612,8 +5612,6 @@ do
 		Controls.RaidRepeat = Toggle(Raid, "Repeat raids", Suite.Flags.RaidRepeat, function(Value)
 			Suite:Set("RaidRepeat", Value)
 		end)
-		Suite.RaidNameBox = TextInput(Raid, "Raid name", "Eclipse")
-		Suite.RaidNameBox:Set(Suite.RaidName)
 		Button(Raid, "Save Rhoswen spot here", function()
 			Suite:SaveRaidSpot(true)
 		end, "Save")
@@ -5623,7 +5621,7 @@ do
 		Controls.RaidDepth = Slider(Raid, "Raid depth below enemies (0 = stand normally)", 0, 20, Suite.RaidDepth, 0.5, function(Value)
 			Suite.RaidDepth = Value
 		end)
-		Note(Raid, "Turn on Auto Raid. It walks to Warden Rhoswen Ashe, talks to her, chooses Raids and your raid name, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, then use Print visible buttons on the Home tab and paste the output.", 122)
+		Note(Raid, "Turn on Auto Raid. Pick your raid once by hand at the warden (the game remembers it). It walks to Warden Rhoswen Ashe, talks to her, chooses Raids, presses START RAID, stands in the circle, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, then use Print visible buttons on the Home tab and paste the output.", 122)
 		Note(Raid, "The wave, enemies left and time left show in the status box. The game's own raid messages tell the script when a wave starts, when it is cleared, and when the raid ends.", 62)
 
 		-- Movement / TP
