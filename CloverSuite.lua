@@ -28,6 +28,7 @@ local Preferences = Previous and {
 	AfkMethod = Previous.AfkMethod,
 	RaidName = Previous.RaidName,
 	RaidNpcSpot = Previous.RaidNpcSpot,
+	RaidDepth = Previous.RaidDepth,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -36,7 +37,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.25",
+	Version = "2026-12-07.26",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -85,6 +86,7 @@ local Suite = {
 	WindowVisible = true,
 	OverlayEnabled = true,
 	Depth = 5,
+	RaidDepth = 0,
 	Native = {},
 	Connections = {},
 	Enemies = {},
@@ -107,7 +109,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Dungeon" or Preferences.Mode == "Starwell" or Preferences.Mode == "Raid" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Raid" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
@@ -149,6 +151,9 @@ if Preferences then
 	end
 	if type(Preferences.RaidName) == "string" and Preferences.RaidName ~= "" then
 		Suite.RaidName = Preferences.RaidName
+	end
+	if type(Preferences.RaidDepth) == "number" and Preferences.RaidDepth == Preferences.RaidDepth then
+		Suite.RaidDepth = math.clamp(Preferences.RaidDepth, 0, 20)
 	end
 	if typeof(Preferences.RaidNpcSpot) == "Vector3" then
 		Suite.RaidNpcSpot = Preferences.RaidNpcSpot
@@ -428,7 +433,7 @@ function Suite.MotionStep(Self)
 			Target.Forward = Forward.Unit
 		end
 		Forward = Target.Forward or Vector3.new(0, 0, -1)
-		local Depth = Self.DepthOverride or Self.Depth
+		local Depth = Self.DepthOverride or ((Self.Mode == "Raid") and Self.RaidDepth or Self.Depth)
 		local Rise = Depth + 0.6 - LaunchUp.Y
 		local Offset = 4 * Profile.Reach
 		local Velocity = PredictionVelocity(Target, Profile)
@@ -475,7 +480,7 @@ function Suite.MotionStep(Self)
 		end
 	end
 	Motion.Humanoid.AutoRotate = false
-	Motion.Humanoid.PlatformStand = true
+	Motion.Humanoid.PlatformStand = ((Self.Mode == "Raid") and Self.RaidDepth or Self.Depth) > 1.5
 	Motion.Root.AssemblyLinearVelocity = Vector3.zero
 	Motion.Root.AssemblyAngularVelocity = Vector3.zero
 	if (not Target or Self.Paused) and Motion.Root.CFrame.UpVector.Y > 0.999 then
@@ -3719,8 +3724,8 @@ function Suite.UpdateStatus(Self)
 	end
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
-		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Starwell = "Starwell Auto Farm", Raid = "Auto Raid", Quest = "Auto Quest"}
-		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.Flags.Farm and (Self.Mode == "Dungeon" or Self.Mode == "Starwell") and Self.Hints and Self.Hints[1]) and ("\nHint: " .. string.sub(Self.Hints[1], 1, 90)) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Raid = "Auto Raid", Quest = "Auto Quest"}
+		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 	end
 end
 
@@ -3976,25 +3981,23 @@ function Suite.RaidStart(Self, Root)
 	end
 	local Name = Self.RaidNameBox and Self.RaidNameBox:Get() or Self.RaidName
 	Name = string.lower(string.match(tostring(Name), "^%s*(.-)%s*$") or "")
-	if Start.Dialog < 3 and Self:ClickWords({"raids", "raid"}) then
-		Start.Dialog += 1
+	if Name ~= "" and Start.Name < 5 and Self:ClickContains({Name}) then
+		Start.Name += 1
 		Start.Last = Now
-		Self.Status = "Auto Raid: chose Raids"
+		Self.Status = "Auto Raid: chose " .. Name
 		return nil
 	end
-	if Start.Dialog > 0 then
-		if Start.Name < 3 and Name ~= "" and Self:ClickContains({Name}) then
-			Start.Name += 1
-			Start.Last = Now
-			Self.Status = "Auto Raid: chose " .. Name
-			return nil
-		end
-		if Start.Go < 4 and Self:ClickWords(Self.RaidGoWords) then
-			Start.Go += 1
-			Start.Last = Now
-			Self.Status = "Auto Raid: confirming"
-			return nil
-		end
+	if Start.Name > 0 and Start.Go < 6 and Self:ClickWords(Self.RaidGoWords) then
+		Start.Go += 1
+		Start.Last = Now
+		Self.Status = "Auto Raid: confirming"
+		return nil
+	end
+	if Start.Name == 0 and Start.Dialog < 5 and Self:ClickContains({"raid"}) then
+		Start.Dialog += 1
+		Start.Last = Now
+		Self.Status = "Auto Raid: opened the Raids menu"
+		return nil
 	end
 	if Now - Start.Talked > 4 then
 		Prompt = Prompt or Self:FindKeywordPrompt(Self.RaidNpcWords, Root.Position, 4)
@@ -4016,7 +4019,10 @@ function Suite.RaidLeft(Self, Now)
 	Self.RaidState = nil
 	Self.RaidStarting = nil
 	Self.IgnoreCleared = Now + 70
-	Self.RaidNextStart = Now + 4
+	Self.RaidNextStart = Now + 3
+	Self.Target = nil
+	Self:StopMotion(false)
+	Self.SettleUntil = Now + 2
 	if Self.Flags.RaidRepeat then
 		Self:Notify("Auto Raid", string.format("Left the raid. %d cleared so far. Starting the next one...", Self.RaidRuns), 5, "success")
 	else
@@ -4073,7 +4079,7 @@ function Suite.RaidTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	local Now = os.clock()
 	local State = Self.RaidState
-	local InRaid = State ~= nil and Now - (Self.RaidSeen or -1000) < 6
+	local InRaid = State ~= nil and Now - (Self.RaidSeen or -1000) < 10
 	if not InRaid then
 		if Self.RaidLeaveStart then
 			Self:RaidLeft(Now)
@@ -4326,7 +4332,7 @@ function Suite.Tick(Self)
 	end
 	Self.WasWarping = Warping
 	Self.Paused = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Self.Native.Kit.isHolding() or Self.Native.HubRules.blocked()
-	if not (Pending and Pending.Authorized) and not (Self.Mode == "Raid" and Self.Flags.Farm and Self.RaidStarting) then
+	if not (Pending and Pending.Authorized) and not (Self.Mode == "Raid" and Self.Flags.Farm) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
 				Self.Paused = true
@@ -4389,10 +4395,6 @@ function Suite.Tick(Self)
 			end
 		elseif Self.Mode == "BossRush" then
 			Target = Self:BossRushTick(Profile, AttackProfile)
-		elseif Self.Mode == "Dungeon" then
-			Target = Self:DungeonTick(Profile, AttackProfile)
-		elseif Self.Mode == "Starwell" then
-			Target = Self:StarwellTick(Profile, AttackProfile)
 		elseif Self.Mode == "Raid" then
 			Target = Self:RaidTick(Profile, AttackProfile)
 		else
@@ -5191,7 +5193,6 @@ do
 		local Farm = AddTab("Auto Farm")
 		local Quest = AddTab("Auto Quest")
 		local Rush = AddTab("Boss Rush")
-		local Dungeon = AddTab("Dungeon")
 		local Raid = AddTab("Auto Raid")
 		local Travel = AddTab("Movement/TP")
 		local Settings = AddTab("Settings")
@@ -5266,6 +5267,62 @@ do
 		end, "Claim")
 		Note(Home, "Auto Farm kills the mobs you select. Auto Quest follows the quest line. They are separate, and only one can run at a time.", 62)
 		Note(Home, "Right Shift, the CLOVER button or the - button hides this menu. The FARM button turns the current farm on and off.", 62)
+		-- Debug tools
+		Note(Home, "Debug tools: use these when something goes wrong, then paste the copied report in the chat.", 40)
+		Controls.BossDebug = Toggle(Home, "Debug log (record boss/farm events)", false, function(Value)
+			Suite.BossDebug = Value
+			if Value then
+				Suite:DebugStart()
+			else
+				Suite:DebugStop()
+			end
+		end)
+		Button(Home, "Copy debug log", function()
+			Suite:SpyCopy()
+		end, "Copy")
+		Button(Home, "Clear debug log", function()
+			Suite:SpyClear()
+		end, "Clear")
+		local SpyButton
+		SpyButton = Button(Home, "Remote spy: record what the game sends/receives", function()
+			if Suite.Spying then
+				Suite:SpyStop()
+				SpyButton.Text = "Start"
+				SpyButton.BackgroundColor3 = Theme.Pill
+				Suite:Notify("Spy", "Stopped.", 3, "success")
+			else
+				Suite:SpyStart()
+				SpyButton.Text = "Stop"
+				SpyButton.BackgroundColor3 = Theme.Danger
+			end
+		end, "Start")
+		Button(Home, "Scan surroundings (copies report)", function()
+			Suite:ScanDungeon()
+		end, "Scan")
+		Button(Home, "Show enemies around me", function()
+			Suite:ListLoaded()
+		end, "Show")
+		Button(Home, "Print visible buttons", function()
+			Suite:PrintButtons()
+		end, "Print")
+		Button(Home, "Show on-screen hints", function()
+			Suite:ShowHints()
+		end, "Show")
+		Button(Home, "Print native API", function()
+			if not Suite.NativeReady then
+				Suite:Notify("Debug", "Game systems are not ready yet.", 5, "warn")
+				return
+			end
+			for Index, Name in {"Combat", "State", "Kit"} do
+				local Keys = {}
+				for Key, Value in Suite.Native[Name] do
+					table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
+				end
+				table.sort(Keys)
+				print("[Clover] " .. Name .. " = " .. table.concat(Keys, ", "))
+			end
+			Suite:Notify("Debug", "Printed Combat, State and Kit members to the console (F9).", 6, "success")
+		end, "Print")
 
 		-- Combat
 		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
@@ -5298,6 +5355,9 @@ do
 		Button(Combat, "Forget learned buttons", function()
 			Suite:ForgetSkillButtons()
 		end, "Forget")
+		Controls.Chests = Toggle(Combat, "Auto open chests nearby", Suite.Flags.Chests, function(Value)
+			Suite:Set("Chests", Value)
+		end)
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
@@ -5320,21 +5380,7 @@ do
 		Controls.TravelSpeed = Slider(Combat, "Travel speed between targets (studs/sec, 0 = instant)", 0, 400, Suite.TravelSpeed, 10, function(Value)
 			Suite.TravelSpeed = Value
 		end)
-		Controls.BossDebug = Toggle(Combat, "Boss debug log", false, function(Value)
-			Suite.BossDebug = Value
-			if Value then
-				Suite:DebugStart()
-			else
-				Suite:DebugStop()
-			end
-		end)
-		Button(Combat, "Copy debug log", function()
-			Suite:SpyCopy()
-		end, "Copy")
-		Button(Combat, "Clear debug log", function()
-			Suite:SpyClear()
-		end, "Clear")
-		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Turn Boss debug log on, farm until the problem happens, then press Copy debug log.", 110)
+		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Debug tools are on the Home tab.", 110)
 		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching still cycles Grimoire, Melee and Sword using the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
 
 		-- Auto Farm (mobs and world bosses you pick)
@@ -5377,55 +5423,6 @@ do
 			Suite:RefreshNow()
 		end, "Refresh")
 		Note(Rush, "Only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
-		-- Dungeon
-		Suite.Switches.Starwell = Toggle(Dungeon, "Starless Well auto farm (enter, clear, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Starwell", function(Value)
-			Suite:Activate("Starwell", Value)
-		end)
-		Suite.EntranceInput = TextInput(Dungeon, "Entrance keyword", "starless")
-		Suite.EntranceInput:Set("starless")
-		Controls.StarwellDelay = Slider(Dungeon, "Wait after clearing (sec)", 3, 30, Suite.StarwellDelay, 1, function(Value)
-			Suite.StarwellDelay = Value
-		end)
-		Suite.Switches.Dungeon = Toggle(Dungeon, "Auto dungeon (when you are already inside)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
-			Suite:Activate("Dungeon", Value)
-		end)
-		Controls.Hints = Toggle(Dungeon, "Follow the dungeon hints on screen", Suite.Flags.Hints, function(Value)
-			Suite:Set("Hints", Value)
-		end)
-		Controls.Chests = Toggle(Dungeon, "Auto open chests", Suite.Flags.Chests, function(Value)
-			Suite:Set("Chests", Value)
-		end)
-		Controls.Puzzles = Toggle(Dungeon, "Auto puzzle prompts (levers, lantern, doors)", Suite.Flags.Puzzles, function(Value)
-			Suite:Set("Puzzles", Value)
-		end)
-		Button(Dungeon, "Show the hints the script sees", function()
-			Suite:ShowHints()
-		end, "Show")
-		Button(Dungeon, "Scan for dungeon info (copies report)", function()
-			Suite:ScanDungeon()
-		end, "Scan")
-		local SpyButton
-		SpyButton = Button(Dungeon, "Remote spy: record what the game does", function()
-			if Suite.Spying then
-				Suite:SpyStop()
-				SpyButton.Text = "Start"
-				SpyButton.BackgroundColor3 = Theme.Pill
-				Suite:Notify("Spy", "Stopped.", 3, "success")
-			else
-				Suite:SpyStart()
-				SpyButton.Text = "Stop"
-				SpyButton.BackgroundColor3 = Theme.Danger
-			end
-		end, "Start")
-		Button(Dungeon, "Copy spy log", function()
-			Suite:SpyCopy()
-		end, "Copy")
-		Button(Dungeon, "Clear spy log", function()
-			Suite:SpyClear()
-		end, "Clear")
-		Note(Dungeon, "To teach me how the dungeon works: press Remote spy Start, leave the dungeon, then go in through the normal entrance by hand, clear a room and finish it. Press Copy spy log and paste it here. Then press Scan once inside and paste that too.", 98)
-		Note(Dungeon, "Auto dungeon fights every enemy (bosses last), opens chests, then uses the levers, oil, lamps and doors it finds, trying the ones that match the on-screen hint first and going to places the hint names (chasm, altar ...). Starwell auto farm does the same and also enters from Heart, leaves when cleared and repeats. Show the hints checks what hint text it reads.", 122)
-
 		-- Auto Raid
 		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
 			Suite:Activate("Raid", Value)
@@ -5441,10 +5438,10 @@ do
 		Button(Raid, "Save Rhoswen spot here", function()
 			Suite:SaveRaidSpot(true)
 		end, "Save")
-		Button(Raid, "Print visible buttons", function()
-			Suite:PrintButtons()
-		end, "Print")
-		Note(Raid, "Turn on Auto Raid in Spade. It walks to Warden Rhoswen Ashe, talks to her, chooses Raids and your raid name, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, press Print visible buttons, and paste the output.", 122)
+		Controls.RaidDepth = Slider(Raid, "Raid depth below enemies (0 = stand normally)", 0, 20, Suite.RaidDepth, 0.5, function(Value)
+			Suite.RaidDepth = Value
+		end)
+		Note(Raid, "Turn on Auto Raid. It walks to Warden Rhoswen Ashe, talks to her, chooses Raids and your raid name, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, then use Print visible buttons on the Home tab and paste the output.", 122)
 		Note(Raid, "The wave, enemies left and time left show in the status box. The game's own raid messages tell the script when a wave starts, when it is cleared, and when the raid ends.", 62)
 
 		-- Movement / TP
@@ -5633,21 +5630,6 @@ do
 			Suite:ForgetKnownTargets()
 			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
 		end, "Forget")
-		Button(Settings, "Print native API (debug)", function()
-			if not Suite.NativeReady then
-				Suite:Notify("Debug", "Game systems are not ready yet.", 5, "warn")
-				return
-			end
-			for Index, Name in {"Combat", "State", "Kit"} do
-				local Keys = {}
-				for Key, Value in Suite.Native[Name] do
-					table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
-				end
-				table.sort(Keys)
-				print("[Clover] " .. Name .. " = " .. table.concat(Keys, ", "))
-			end
-			Suite:Notify("Debug", "Printed Combat, State and Kit members to the console (F9).", 6, "success")
-		end, "Print")
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
