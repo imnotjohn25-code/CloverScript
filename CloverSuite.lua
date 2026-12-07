@@ -38,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.28",
+	Version = "2026-12-07.29",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3750,12 +3750,27 @@ function Suite.HookRaid(Self)
 		return
 	end
 	Self.RaidHooked = true
+	Self.RaidRemote = Remote
+	local Townsfolk = Remotes:FindFirstChild("Townsfolk")
+	if Townsfolk and Townsfolk:IsA("RemoteEvent") then
+		Self.TownsfolkRemote = Townsfolk
+		table.insert(Self.Connections, Townsfolk.OnClientEvent:Connect(function(A)
+			if type(A) == "table" and A.role == "raid" and type(A.id) == "string" then
+				Self.RaidNpcId = A.id
+			end
+		end))
+	end
 	table.insert(Self.Connections, Remote.OnClientEvent:Connect(function(Kind, A)
 		if Self.Dead then
 			return
 		end
 		local Now = os.clock()
-		if Kind == "state" and type(A) == "table" then
+		if Kind == "menu" then
+			Self.RaidMenuAt = Now
+		elseif Kind == "lobby" and type(A) == "table" then
+			Self.RaidLobby = A
+			Self.RaidLobbySeen = Now
+		elseif Kind == "state" and type(A) == "table" then
 			if A.state == "cleared" and Now < (Self.IgnoreCleared or 0) then
 				return
 			end
@@ -4012,6 +4027,19 @@ function Suite.RaidFight(Self, AttackProfile)
 	return Record
 end
 
+function Suite.RaidProperName(Self)
+	local Name = Self.RaidNameBox and Self.RaidNameBox:Get() or Self.RaidName
+	Name = string.match(tostring(Name), "^%s*(.-)%s*$") or ""
+	for Index, Known in {"Tidal", "Tempest", "Eclipse", "Inferno"} do
+		if string.lower(Known) == string.lower(Name) then
+			return Known
+		end
+	end
+	return (string.gsub(string.lower(Name), "^%l", string.upper))
+end
+
+-- Start flow (taken from the game's own messages):
+--   talk to the warden -> Townsfolk "raids" -> Raid "menu" -> Raid "start" <name> -> Raid "lobby" (20s) -> stand in the circle.
 function Suite.RaidStart(Self, Root)
 	local Now = os.clock()
 	Self:StopFollowing()
@@ -4026,9 +4054,27 @@ function Suite.RaidStart(Self, Root)
 	end
 	local Start = Self.RaidStarting
 	if not Start then
-		Start = {At = Now, Last = 0, Talked = 0, Dialog = 0, Name = 0, Go = 0}
+		Start = {At = Now, Talked = 0, Sent = 0, Opened = 0}
 		Self.RaidStarting = Start
 		Self:DebugLog("raid: starting a new raid")
+	end
+	local LobbyOpen = Self.RaidLobby ~= nil and Now - (Self.RaidLobbySeen or -1000) < 4
+	-- A lobby is open (we started it, or someone else did): go and stand in the circle.
+	if LobbyOpen then
+		local Circle = Self.RaidCircleSpot
+		if typeof(Circle) ~= "Vector3" then
+			Circle = Self:FindNamedPosition("circle")
+		end
+		if typeof(Circle) ~= "Vector3" then
+			Self:StopMotion(false)
+			Self.Status = "Auto Raid: lobby open but no circle spot saved. Stand in the circle and press Save circle spot here."
+			return nil
+		end
+		if (Circle - Root.Position).Magnitude > 3 then
+			Self:Travel(Circle)
+		end
+		Self.Status = string.format("Auto Raid: standing in the circle, raid starts in %ss (%s)", tostring(Self.RaidLobby.endsIn), tostring(Self.RaidLobby.raid))
+		return nil
 	end
 	local Spot, Prompt = Self:RaidNpcInfo(Root)
 	if not Spot then
@@ -4042,81 +4088,48 @@ function Suite.RaidStart(Self, Root)
 		Self:Travel(Spot, true)
 		return nil
 	end
-	-- After the raid is chosen/confirmed, walk into the start circle and stand there until it begins.
-	if Start.Confirmed and typeof(Self.RaidCircleSpot) == "Vector3" then
-		if Now - Start.ConfirmedAt > 120 then
-			Self.RaidStarting = nil
-			Self.RaidNextStart = Now + 10
-			Self:DebugLog("raid: circle wait timed out")
-			return nil
-		end
-		if (Self.RaidCircleSpot - Root.Position).Magnitude > 4 then
-			Self.Status = "Auto Raid: walking into the raid circle"
-			Self:Travel(Self.RaidCircleSpot)
-		else
-			Self.Status = "Auto Raid: standing in the circle, waiting for the raid to begin"
-		end
-		return nil
-	end
-	-- Next to her: stop moving the character and use the dialogue.
 	Self:StopMotion(false)
-	if Start.Confirmed then
-		if Now - Start.ConfirmedAt > 60 then
-			Self.RaidStarting = nil
-			Self.RaidNextStart = Now + 10
-		end
-		Self.Status = "Auto Raid: confirmed, but no circle spot saved. Stand in the circle and press Save circle spot here."
-		return nil
-	end
-	if Now - Start.At > 45 then
+	if Now - Start.At > 60 then
 		Self.RaidStarting = nil
-		Self.RaidNextStart = Now + 20
-		Self:Notify("Auto Raid", "The raid did not start. Open the raid menu by hand, press Print visible buttons, and paste the output.", 9, "warn")
+		Self.RaidNextStart = Now + 10
+		Self:Notify("Auto Raid", "The raid did not start. Turn on Remote spy, start one by hand and send me the log.", 9, "warn")
 		return nil
 	end
-	if Now - Start.Last < 1.2 then
+	-- The raid menu is open (or was just opened): choose the raid and start it.
+	if Self.RaidMenuAt and Now - Self.RaidMenuAt < 30 then
+		if Now - Start.Sent >= 2.5 and Self.RaidRemote then
+			Start.Sent = Now
+			local Name = Self:RaidProperName()
+			Self:DebugLog("raid: sending start " .. Name)
+			pcall(Self.RaidRemote.FireServer, Self.RaidRemote, "start", Name)
+		end
+		Self.Status = "Auto Raid: starting " .. Self:RaidProperName()
 		return nil
 	end
-	local Name = Self.RaidNameBox and Self.RaidNameBox:Get() or Self.RaidName
-	Name = string.lower(string.match(tostring(Name), "^%s*(.-)%s*$") or "")
-	if Name ~= "" and Start.Name < 5 and Self:ClickContains({Name}) then
-		Start.Name += 1
-		Start.Last = Now
-		Self.Status = "Auto Raid: chose " .. Name
-		Self:DebugLog("raid: clicked raid name " .. Name)
+	-- Dialogue: click RAIDS, or send it straight to the server.
+	if Now - Start.Opened >= 1.2 and Self:ClickWords({"raids"}) then
+		Start.Opened = Now
+		Self:DebugLog("raid: clicked RAIDS")
+		Self.Status = "Auto Raid: chose Raids"
 		return nil
 	end
-	if Start.Name > 0 and Start.Go < 6 and Self:ClickWords(Self.RaidGoWords) then
-		Start.Go += 1
-		Start.Last = Now
-		Start.Confirmed = true
-		Start.ConfirmedAt = Now
-		Self.Status = "Auto Raid: confirming"
-		Self:DebugLog("raid: clicked confirm")
-		return nil
-	end
-	if Start.Name == 0 and Start.Dialog < 5 and Self:ClickContains({"raid"}) then
-		Start.Dialog += 1
-		Start.Last = Now
-		Self.Status = "Auto Raid: opened the Raids menu"
-		return nil
-	end
-	if Start.Name > 0 and not Start.Confirmed and Now - Start.Last > 3 then
-		Start.Confirmed = true
-		Start.ConfirmedAt = Now
-		Self:DebugLog("raid: no more buttons after choosing the raid, treating it as confirmed")
-		return nil
-	end
-	if Now - Start.Talked > 4 then
+	if Now - Start.Talked > 5 then
+		Start.Talked = Now
 		Prompt = Prompt or Self:FindKeywordPrompt(Self.RaidNpcWords, Root.Position, 4)
 		if Prompt then
-			Start.Talked = Now
 			FirePrompt(Prompt)
 			Self.Status = "Auto Raid: talking to Warden Rhoswen Ashe"
+			Self:DebugLog("raid: talked to the warden")
+			task.delay(2.5, function()
+				if not Self.Dead and Self.RaidStarting == Start and not (Self.RaidMenuAt and os.clock() - Self.RaidMenuAt < 30) and Self.TownsfolkRemote and Self.RaidNpcId then
+					Self:DebugLog("raid: no RAIDS button clicked, sending raids directly")
+					pcall(Self.TownsfolkRemote.FireServer, Self.TownsfolkRemote, "raids", Self.RaidNpcId)
+				end
+			end)
 			return nil
 		end
 	end
-	Self.Status = "Auto Raid: waiting for the raid to begin"
+	Self.Status = "Auto Raid: waiting for the raid menu"
 	return nil
 end
 
@@ -4125,6 +4138,9 @@ function Suite.RaidLeft(Self, Now)
 	Self.RaidLeaveFrom = nil
 	Self.RaidNextExit = nil
 	Self.RaidState = nil
+	Self.RaidLobby = nil
+	Self.RaidLobbySeen = nil
+	Self.RaidMenuAt = nil
 	Self.RaidStarting = nil
 	Self.IgnoreCleared = Now + 70
 	Self.RaidNextStart = Now + 3
