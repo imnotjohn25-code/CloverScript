@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.33",
+	Version = "2026-12-07.34",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4008,6 +4008,91 @@ function Suite.ButtonWatchStep(Self)
 	Self.ButtonSeen = Current
 end
 
+-- Dumps the game's travel/kingdom data so a kingdom teleport can be built from it.
+function Suite.PrintTravelData(Self)
+	local Lines, Size = {}, 0
+	local function Add(Text)
+		Text = string.sub(tostring(Text), 1, 170)
+		if Size + #Text > 6000 then
+			return
+		end
+		Size += #Text + 1
+		table.insert(Lines, Text)
+	end
+	local function Brief(Value)
+		if type(Value) == "table" then
+			local Names, Count = {}, 0
+			for Key in Value do
+				Count += 1
+				if Count <= 10 then
+					table.insert(Names, tostring(Key))
+				end
+			end
+			return "{" .. Count .. ": " .. table.concat(Names, ",") .. (Count > 10 and ",..." or "") .. "}"
+		end
+		return tostring(Value)
+	end
+	Add("=== Clover travel data v" .. tostring(Self.Version) .. " ===")
+	if Self.NativeReady then
+		Add("Realm.current = " .. tostring(Self.Native.Realm.current()))
+		for Index, Name in {"Realm", "Regions", "World"} do
+			local Keys = {}
+			for Key, Value in Self.Native[Name] do
+				table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
+			end
+			table.sort(Keys)
+			Add("[" .. Name .. "] " .. table.concat(Keys, ", "))
+		end
+		for Index, Name in {"islands", "realms", "list", "all", "kingdoms", "cities"} do
+			local Value = Self.Native.Regions[Name] or Self.Native.Realm[Name] or Self.Native.World[Name]
+			if type(Value) == "table" then
+				Add(Name .. " = " .. Brief(Value))
+				local Shown = 0
+				for Key, Item in Value do
+					Shown += 1
+					if Shown > 8 then
+						break
+					end
+					Add("  " .. tostring(Key) .. " = " .. Brief(Item))
+				end
+			end
+		end
+	else
+		Add("game systems not ready")
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	if Remotes then
+		local Names = {}
+		for Index, Object in Remotes:GetDescendants() do
+			if Object:IsA("RemoteEvent") or Object:IsA("RemoteFunction") then
+				table.insert(Names, Object.Name)
+			end
+		end
+		table.sort(Names)
+		Add("[Remotes] " .. table.concat(Names, ","))
+	end
+	for Key, Value in Player:GetAttributes() do
+		local Lower = string.lower(Key)
+		if string.find(Lower, "warp", 1, true) or string.find(Lower, "realm", 1, true) or string.find(Lower, "kingdom", 1, true) or string.find(Lower, "city", 1, true) or string.find(Lower, "region", 1, true) then
+			Add("attr " .. Key .. " = " .. tostring(Value))
+		end
+	end
+	for Key, Value in ReplicatedStorage:GetAttributes() do
+		local Lower = string.lower(Key)
+		if string.find(Lower, "realm", 1, true) or string.find(Lower, "portal", 1, true) or string.find(Lower, "travel", 1, true) or string.find(Lower, "dock", 1, true) or string.find(Lower, "boat", 1, true) then
+			Add("rs attr " .. Key .. " = " .. tostring(Value))
+		end
+	end
+	local Report = table.concat(Lines, "\n")
+	print(Report)
+	local Clip = setclipboard or toclipboard
+	local Copied = false
+	if type(Clip) == "function" then
+		Copied = pcall(Clip, Report)
+	end
+	Self:Notify("Travel data", (Copied and "Report copied to your clipboard. Paste it into the chat." or "Report printed to the console (F9).") .. " " .. #Lines .. " lines.", 8, "success")
+end
+
 function Suite.PrintButtons(Self)
 	local Gui = Player:FindFirstChildOfClass("PlayerGui")
 	if not Gui then
@@ -5639,6 +5724,9 @@ do
 				Suite:Notify("Button watcher", "On. Now do the steps by hand, then press Copy debug log.", 6, "success")
 			end
 		end)
+		Button(Home, "Print travel/kingdom data (copies report)", function()
+			Suite:PrintTravelData()
+		end, "Print")
 		Button(Home, "Print visible buttons", function()
 			Suite:PrintButtons()
 		end, "Print")
