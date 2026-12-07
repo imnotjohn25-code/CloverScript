@@ -38,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.29",
+	Version = "2026-12-07.30",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4455,7 +4455,25 @@ function Suite.Tick(Self)
 		Self.SettleUntil = os.clock() + 2.5
 	end
 	Self.WasWarping = Warping
-	Self.Paused = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Self.Native.Kit.isHolding() or Self.Native.HubRules.blocked()
+	local RaidBusy = Self.Mode == "Raid" and Self.Flags.Farm and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)
+	local Reason
+	if GuiService.MenuIsOpen then
+		Reason = "Roblox menu is open"
+	elseif UserInputService:GetFocusedTextBox() ~= nil then
+		Reason = "a text box is focused (tap outside it)"
+	elseif Player:GetAttribute("InCreation") ~= false then
+		Reason = "character creation"
+	elseif Player:GetAttribute("Warping") == true then
+		Reason = "warping"
+	elseif Character:GetAttribute("Possessed") == true then
+		Reason = "possessed"
+	elseif not RaidBusy and Self.Native.Kit.isHolding() then
+		Reason = "holding a prompt"
+	elseif not RaidBusy and Self.Native.HubRules.blocked() then
+		Reason = "hub rules blocked (menu/dialog open)"
+	end
+	Self.Paused = Reason ~= nil
+	Self.PauseReason = Reason
 	if not (Pending and Pending.Authorized) and not (Self.Mode == "Raid" and Self.Flags.Farm) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
@@ -4466,7 +4484,11 @@ function Suite.Tick(Self)
 	end
 	if Self.Paused then
 		Self:StopFollowing()
-		Self.Status = "Paused for the game menu, character or cinematic state"
+		Self.Status = "Paused: " .. tostring(Self.PauseReason or "dialog open")
+		if Self.LastPauseLog ~= Self.PauseReason then
+			Self.LastPauseLog = Self.PauseReason
+			Self:DebugLog("paused: " .. tostring(Self.PauseReason or "dialog open"))
+		end
 		return
 	end
 	if Root.Anchored then
