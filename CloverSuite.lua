@@ -38,7 +38,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.30",
+	Version = "2026-12-07.31",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1890,15 +1890,28 @@ function Suite.FindNamedPosition(Self, Word)
 end
 
 -- Clicks the first visible on-screen button whose text is exactly one of the words.
+-- Text of a button: its own text, or the text of a label inside it (many game buttons keep the words in a child label).
+local function ButtonLabel(Object)
+	local Text = ""
+	if Object:IsA("TextButton") then
+		Text = Object.Text
+	end
+	if Text == "" then
+		local Child = Object:FindFirstChildWhichIsA("TextLabel", true)
+		Text = Child and Child.Text or ""
+	end
+	Text = string.gsub(tostring(Text), "<[^>]+>", "")
+	return string.lower(string.match(Text, "^%s*(.-)%s*$") or Text)
+end
+
 function Suite.ClickWords(Self, Words)
 	local Gui = Player:FindFirstChildOfClass("PlayerGui")
 	if not Gui then
 		return false
 	end
 	for Index, Object in Gui:GetDescendants() do
-		if Object:IsA("TextButton") and EffectivelyVisible(Object) then
-			local Text = string.lower(tostring(Object.Text))
-			Text = string.match(Text, "^%s*(.-)%s*$") or Text
+		if Object:IsA("GuiButton") and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) and EffectivelyVisible(Object) then
+			local Text = ButtonLabel(Object)
 			for Order, Word in Words do
 				if Text == Word then
 					if not FireButton(Object) then
@@ -3716,6 +3729,12 @@ table.insert(Suite.Connections, Player.Idled:Connect(function()
 end))
 
 function Suite.UpdateStatus(Self)
+	if Self.Flags.Farm and Self.Mode == "Raid" and Self.Status ~= Self.LastLoggedStatus then
+		Self.LastLoggedStatus = Self.Status
+		if not string.find(tostring(Self.Status), "wave ", 1, true) then
+			Self:DebugLog("status: " .. tostring(Self.Status))
+		end
+	end
 	local Button = Self.FarmButton
 	if Button and Button.Parent then
 		local On = Self.Flags.Farm
@@ -3765,9 +3784,15 @@ function Suite.HookRaid(Self)
 			return
 		end
 		local Now = os.clock()
+		if Kind ~= "state" and Kind ~= "lobby" then
+			Self:DebugLog("raid msg: " .. tostring(Kind))
+		end
 		if Kind == "menu" then
 			Self.RaidMenuAt = Now
 		elseif Kind == "lobby" and type(A) == "table" then
+			if not Self.RaidLobby then
+				Self:DebugLog("raid lobby opened: " .. tostring(A.raid) .. ", starts in " .. tostring(A.endsIn))
+			end
 			Self.RaidLobby = A
 			Self.RaidLobbySeen = Now
 		elseif Kind == "state" and type(A) == "table" then
@@ -3905,8 +3930,8 @@ function Suite.ClickContains(Self, Words)
 		return false
 	end
 	for Index, Object in Gui:GetDescendants() do
-		if Object:IsA("TextButton") and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) and EffectivelyVisible(Object) then
-			local Text = string.lower(tostring(Object.Text))
+		if Object:IsA("GuiButton") and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) and EffectivelyVisible(Object) then
+			local Text = ButtonLabel(Object)
 			for Order, Word in Words do
 				if Word ~= "" and string.find(Text, Word, 1, true) then
 					if not FireButton(Object) then
