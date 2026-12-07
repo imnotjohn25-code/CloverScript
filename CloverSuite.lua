@@ -26,6 +26,8 @@ local Preferences = Previous and {
 	WatchTimeout = Previous.WatchTimeout,
 	TravelSpeed = Previous.TravelSpeed,
 	AfkMethod = Previous.AfkMethod,
+	RaidName = Previous.RaidName,
+	RaidNpcSpot = Previous.RaidNpcSpot,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -34,8 +36,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-06.24",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true},
+	Version = "2026-12-06.25",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -58,6 +60,10 @@ local Suite = {
 	WatchTimeout = 10,
 	TravelSpeed = 120,
 	AfkMethod = "Auto",
+	RaidName = "Eclipse",
+	RaidRuns = 0,
+	RaidNextStart = 0,
+	LooseEnemies = false,
 	BossDebug = false,
 	DebugCounts = {},
 	SettleUntil = 0,
@@ -101,7 +107,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Dungeon" or Preferences.Mode == "Starwell" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Dungeon" or Preferences.Mode == "Starwell" or Preferences.Mode == "Raid" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
@@ -140,6 +146,12 @@ if Preferences then
 	end
 	if type(Preferences.SkillInterval) == "number" and Preferences.SkillInterval == Preferences.SkillInterval then
 		Suite.SkillInterval = math.clamp(Preferences.SkillInterval, 0.05, 1)
+	end
+	if type(Preferences.RaidName) == "string" and Preferences.RaidName ~= "" then
+		Suite.RaidName = Preferences.RaidName
+	end
+	if typeof(Preferences.RaidNpcSpot) == "Vector3" then
+		Suite.RaidNpcSpot = Preferences.RaidNpcSpot
 	end
 	if Preferences.AfkMethod == "Auto" or Preferences.AfkMethod == "Touch" or Preferences.AfkMethod == "Mouse" then
 		Suite.AfkMethod = Preferences.AfkMethod
@@ -572,13 +584,14 @@ function Suite.CancelWork(Self)
 	Self.Watch = nil
 	Self.DepthOverride = nil
 	Self.FightRecord = nil
+	Self.RaidStarting = nil
 	Self.PendingQuest = nil
 	Self.Target = nil
 	Self:CloseDialog()
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -812,7 +825,7 @@ function Suite.ValidEnemy(Self, Record, EnemyId)
 	if type(Protection) == "number" and math.abs(Protection) < math.huge and Protection > workspace:GetServerTimeNow() then
 		return false
 	end
-	return Self.Native.Enemies.get(Record.Id) ~= nil
+	return Self.LooseEnemies == true or Self.Native.Enemies.get(Record.Id) ~= nil
 end
 
 function Suite.Sight(Self, Root, Target, Position)
@@ -3706,9 +3719,392 @@ function Suite.UpdateStatus(Self)
 	end
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
-		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Starwell = "Starwell Auto Farm", Quest = "Auto Quest"}
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Dungeon = "Dungeon Auto Clear", Starwell = "Starwell Auto Farm", Raid = "Auto Raid", Quest = "Auto Quest"}
 		Label.Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.Flags.Farm and (Self.Mode == "Dungeon" or Self.Mode == "Starwell") and Self.Hints and Self.Hints[1]) and ("\nHint: " .. string.sub(Self.Hints[1], 1, 90)) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 	end
+end
+
+-- Auto Raid: talk to Warden Rhoswen Ashe, fight the waves, leave through the portal, repeat ----
+Suite.RaidNpcWords = {"rhoswen", "warden"}
+Suite.RaidExitWords = {"portal", "exit", "leave", "return", "depart"}
+Suite.RaidGoWords = {"start", "enter", "begin", "confirm", "ready", "accept", "yes"}
+
+-- The game tells the client about the raid through the "Raid" remote:
+-- "state" {state = wave / break / boss / cleared, wave, waves, left, timeLeft, ...}, "wave" N, "result" {...}.
+function Suite.HookRaid(Self)
+	if Self.RaidHooked then
+		return
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("Raid", true)
+	if not Remote or not Remote:IsA("RemoteEvent") then
+		return
+	end
+	Self.RaidHooked = true
+	table.insert(Self.Connections, Remote.OnClientEvent:Connect(function(Kind, A)
+		if Self.Dead then
+			return
+		end
+		local Now = os.clock()
+		if Kind == "state" and type(A) == "table" then
+			if A.state == "cleared" and Now < (Self.IgnoreCleared or 0) then
+				return
+			end
+			Self.RaidState = A
+			Self.RaidSeen = Now
+		elseif Kind == "wave" then
+			Self.RaidSeen = Now
+		elseif Kind == "result" and type(A) == "table" then
+			Self.RaidSeen = Now
+			if A.cleared == true and Now >= (Self.IgnoreCleared or 0) then
+				Self.RaidRuns += 1
+				Self:Notify("Raid cleared", string.format("Run %d: +%s gold, +%s xp, +%s fragments (%ss)", Self.RaidRuns, tostring(A.gold), tostring(A.xp), tostring(A.fragments), tostring(A.time)), 7, "success")
+			end
+		end
+	end))
+end
+
+function Suite.SaveRaidSettings(Self)
+	local Spot = Self.RaidNpcSpot
+	if typeof(Spot) ~= "Vector3" then
+		return
+	end
+	local Data = {Spot = {Spot.X, Spot.Y, Spot.Z}}
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
+		if Ok then
+			pcall(writefile, "CloverAdventure/raid.json", Text)
+		end
+	else
+		Environment.CloverRaid = Data
+	end
+end
+
+function Suite.LoadRaidSettings(Self)
+	if typeof(Self.RaidNpcSpot) == "Vector3" then
+		return
+	end
+	local Data
+	if Self:ConfigPrepare() then
+		local Ok, Exists = pcall(function()
+			return isfile("CloverAdventure/raid.json")
+		end)
+		if Ok and Exists then
+			local Read, Text = pcall(readfile, "CloverAdventure/raid.json")
+			if Read then
+				local Done, Decoded = pcall(HttpService.JSONDecode, HttpService, Text)
+				if Done then
+					Data = Decoded
+				end
+			end
+		end
+	else
+		Data = Environment.CloverRaid
+	end
+	if type(Data) == "table" and type(Data.Spot) == "table" and type(Data.Spot[1]) == "number" and type(Data.Spot[2]) == "number" and type(Data.Spot[3]) == "number" then
+		Self.RaidNpcSpot = Vector3.new(Data.Spot[1], Data.Spot[2], Data.Spot[3])
+	end
+end
+
+function Suite.SaveRaidSpot(Self, Announce)
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self:Notify("Auto Raid", "Character is not ready.", 5, "warn")
+		return
+	end
+	Self.RaidNpcSpot = Root.Position
+	Self:SaveRaidSettings()
+	if Announce then
+		Self:Notify("Auto Raid", "Saved this spot as Warden Rhoswen Ashe's position.", 5, "success")
+	end
+end
+
+-- Where Warden Rhoswen Ashe stands, and her talk prompt if she is loaded.
+function Suite.RaidNpcInfo(Self, Root)
+	local Prompt, At = Self:FindKeywordPrompt(Self.RaidNpcWords, Root.Position, 4)
+	if Prompt and At then
+		if not Self.RaidNpcSpot or (Self.RaidNpcSpot - At).Magnitude > 5 then
+			Self.RaidNpcSpot = At
+			Self:SaveRaidSettings()
+		end
+		return At, Prompt
+	end
+	if typeof(Self.RaidNpcSpot) == "Vector3" then
+		return Self.RaidNpcSpot, nil
+	end
+	local Now = os.clock()
+	if Now >= (Self.NextRaidScan or 0) then
+		Self.NextRaidScan = Now + 4
+		local Found = Self:FindNamedPosition("rhoswen")
+		if Found then
+			Self.RaidNpcSpot = Found
+			Self:SaveRaidSettings()
+			return Found, nil
+		end
+	end
+	for Key, Value in ReplicatedStorage:GetAttributes() do
+		local Lower = string.lower(Key)
+		if typeof(Value) == "Vector3" and string.find(Lower, "npcspot", 1, true) and (string.find(Lower, "raid", 1, true) or string.find(Lower, "warden", 1, true) or string.find(Lower, "rhoswen", 1, true)) then
+			return Value, nil
+		end
+	end
+	return nil, nil
+end
+
+-- Clicks the first visible on-screen button whose text contains one of the words.
+function Suite.ClickContains(Self, Words)
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if not Gui then
+		return false
+	end
+	for Index, Object in Gui:GetDescendants() do
+		if Object:IsA("TextButton") and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) and EffectivelyVisible(Object) then
+			local Text = string.lower(tostring(Object.Text))
+			for Order, Word in Words do
+				if Word ~= "" and string.find(Text, Word, 1, true) then
+					if not FireButton(Object) then
+						local X, Y = RawCenter(Object)
+						TapRaw(X, Y)
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function Suite.PrintButtons(Self)
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if not Gui then
+		return
+	end
+	local Lines = {}
+	for Index, Object in Gui:GetDescendants() do
+		if Object:IsA("GuiButton") and not (Self.Gui and Object:IsDescendantOf(Self.Gui)) and EffectivelyVisible(Object) then
+			local Text = Object:IsA("TextButton") and Object.Text or ""
+			if Text == "" then
+				local Child = Object:FindFirstChildWhichIsA("TextLabel", true)
+				Text = Child and Child.Text or ""
+			end
+			table.insert(Lines, string.format("[button] text=\"%s\" name=%s path=%s", tostring(Text), Object.Name, Object:GetFullName()))
+		end
+	end
+	for Index, Line in Lines do
+		print("[Clover] " .. Line)
+	end
+	local Preview = {}
+	for Index = 1, math.min(8, #Lines) do
+		table.insert(Preview, string.sub(Lines[Index], 1, 100))
+	end
+	Self:Notify("Visible buttons", #Lines .. " buttons (full list printed to the console, F9):\n" .. table.concat(Preview, "\n"), 12, "success")
+end
+
+-- Fights every enemy that is loaded (minions first, the boss last).
+function Suite.RaidFight(Self, AttackProfile)
+	local Now = os.clock()
+	Self:ScanOutsideEnemies()
+	local Record = Self:FindAnyEnemy(Self.Root.Position, 3000, true)
+	if Record then
+		if Self.FightRecord ~= Record then
+			Self.FightRecord = Record
+			Self.FightSince = Now
+		elseif Now - Self.FightSince > 120 then
+			Self.IgnoreEnemy[Record] = Now + 60
+			Self.FightRecord = nil
+			Record = nil
+		end
+	else
+		Self.FightRecord = nil
+	end
+	Self.Target = Record
+	if not Record then
+		return nil
+	end
+	Self:RequestStream(Record.Root.Position)
+	if not Self:EnsureMotion() then
+		Self.Status = "Waiting for character movement control"
+		return nil
+	end
+	Self.Motion.Target = Record
+	Self.Motion.Profile = AttackProfile
+	Self:MotionStep()
+	return Record
+end
+
+function Suite.RaidStart(Self, Root)
+	local Now = os.clock()
+	Self:StopFollowing()
+	Self.Target = nil
+	if not Self.Flags.RaidStart then
+		Self.Status = "Auto Raid: waiting for you to start a raid"
+		return nil
+	end
+	if Now < Self.RaidNextStart then
+		Self.Status = string.format("Auto Raid: starting the next raid in %ds", math.ceil(Self.RaidNextStart - Now))
+		return nil
+	end
+	local Start = Self.RaidStarting
+	if not Start then
+		Start = {At = Now, Last = 0, Talked = 0, Dialog = 0, Name = 0, Go = 0}
+		Self.RaidStarting = Start
+		Self:DebugLog("raid: starting a new raid")
+	end
+	local Spot, Prompt = Self:RaidNpcInfo(Root)
+	if not Spot then
+		Start.At = Now
+		Self.Status = "Auto Raid: cannot find Warden Rhoswen Ashe. Stand next to her and press Save Rhoswen spot here."
+		return nil
+	end
+	if (Spot - Root.Position).Magnitude > 14 then
+		Start.At = Now
+		Self.Status = "Auto Raid: going to Warden Rhoswen Ashe"
+		Self:Travel(Spot, true)
+		return nil
+	end
+	-- Next to her: stop moving the character and use the dialogue.
+	Self:StopMotion(false)
+	if Now - Start.At > 45 then
+		Self.RaidStarting = nil
+		Self.RaidNextStart = Now + 20
+		Self:Notify("Auto Raid", "The raid did not start. Open the raid menu by hand, press Print visible buttons, and paste the output.", 9, "warn")
+		return nil
+	end
+	if Now - Start.Last < 1.2 then
+		return nil
+	end
+	local Name = Self.RaidNameBox and Self.RaidNameBox:Get() or Self.RaidName
+	Name = string.lower(string.match(tostring(Name), "^%s*(.-)%s*$") or "")
+	if Start.Dialog < 3 and Self:ClickWords({"raids", "raid"}) then
+		Start.Dialog += 1
+		Start.Last = Now
+		Self.Status = "Auto Raid: chose Raids"
+		return nil
+	end
+	if Start.Dialog > 0 then
+		if Start.Name < 3 and Name ~= "" and Self:ClickContains({Name}) then
+			Start.Name += 1
+			Start.Last = Now
+			Self.Status = "Auto Raid: chose " .. Name
+			return nil
+		end
+		if Start.Go < 4 and Self:ClickWords(Self.RaidGoWords) then
+			Start.Go += 1
+			Start.Last = Now
+			Self.Status = "Auto Raid: confirming"
+			return nil
+		end
+	end
+	if Now - Start.Talked > 4 then
+		Prompt = Prompt or Self:FindKeywordPrompt(Self.RaidNpcWords, Root.Position, 4)
+		if Prompt then
+			Start.Talked = Now
+			FirePrompt(Prompt)
+			Self.Status = "Auto Raid: talking to Warden Rhoswen Ashe"
+			return nil
+		end
+	end
+	Self.Status = "Auto Raid: waiting for the raid to begin"
+	return nil
+end
+
+function Suite.RaidLeft(Self, Now)
+	Self.RaidLeaveStart = nil
+	Self.RaidLeaveFrom = nil
+	Self.RaidNextExit = nil
+	Self.RaidState = nil
+	Self.RaidStarting = nil
+	Self.IgnoreCleared = Now + 70
+	Self.RaidNextStart = Now + 4
+	if Self.Flags.RaidRepeat then
+		Self:Notify("Auto Raid", string.format("Left the raid. %d cleared so far. Starting the next one...", Self.RaidRuns), 5, "success")
+	else
+		Self:Notify("Auto Raid", "Raid finished. Auto Raid turned off because Repeat raids is off.", 6, "success")
+		Self:Activate("Raid", false)
+	end
+end
+
+-- The raid is cleared: use the exit portal (or a Leave / Claim / Continue button).
+function Suite.RaidLeave(Self, Root)
+	local Now = os.clock()
+	Self:StopFollowing()
+	Self.Target = nil
+	Self.RaidLeaveStart = Self.RaidLeaveStart or Now
+	Self.RaidLeaveFrom = Self.RaidLeaveFrom or Root.Position
+	if (Self.WarpSeenAt and Self.WarpSeenAt > Self.RaidLeaveStart) or (Root.Position - Self.RaidLeaveFrom).Magnitude > 300 then
+		Self:RaidLeft(Now)
+		return nil
+	end
+	if Now < (Self.RaidNextExit or 0) then
+		Self.Status = "Auto Raid: cleared, leaving"
+		return nil
+	end
+	Self.RaidNextExit = Now + 4
+	Self:ClickWords(Self.StarwellLeaveWords)
+	local Prompt, At = Self:FindKeywordPrompt(Self.RaidExitWords, Root.Position, 3)
+	if Prompt then
+		Self:RequestStream(At)
+		Self:EnsureMotion()
+		Self:MoveTo(At + Vector3.new(0, 3, 0))
+		Self:StopMotion(false)
+		FirePrompt(Prompt)
+		Self.Status = "Auto Raid: cleared, using the exit"
+		return nil
+	end
+	local Portal = Self:FindNamedPosition("portal")
+	if Portal then
+		Self:RequestStream(Portal)
+		Self:EnsureMotion()
+		Self:MoveTo(Portal + Vector3.new(0, 2, 0))
+		Self:StopMotion(false)
+		Self.Status = "Auto Raid: cleared, walking into the portal"
+		return nil
+	end
+	Self.Status = "Auto Raid: cleared. I cannot find the exit portal."
+	if os.clock() >= (Self.NextExitHint or 0) then
+		Self.NextExitHint = os.clock() + 25
+		Self:Notify("Auto Raid", "Raid cleared but I cannot find the exit portal. Leave by hand once, and run Print nearby interactables (Dungeon tab) next to the portal and paste the output.", 9, "warn")
+	end
+	return nil
+end
+
+function Suite.RaidTick(Self, Profile, AttackProfile)
+	Self.PendingQuest = nil
+	local Now = os.clock()
+	local State = Self.RaidState
+	local InRaid = State ~= nil and Now - (Self.RaidSeen or -1000) < 6
+	if not InRaid then
+		if Self.RaidLeaveStart then
+			Self:RaidLeft(Now)
+			if not Self.Flags.Farm then
+				return nil
+			end
+		end
+		return Self:RaidStart(Self.Root)
+	end
+	Self.RaidStarting = nil
+	local Kind = State.state
+	if Kind == "cleared" then
+		return Self:RaidLeave(Self.Root)
+	end
+	Self.RaidLeaveStart = nil
+	Self.RaidLeaveFrom = nil
+	local Info = string.format("Auto Raid %s: wave %s/%s, %s left, %ss, runs %d", tostring(State.raid), tostring(State.wave), tostring(State.waves), tostring(State.left), tostring(State.timeLeft), Self.RaidRuns)
+	if Kind == "wave" or Kind == "boss" then
+		local Record = Self:RaidFight(AttackProfile)
+		if Record then
+			Self.Status = Info .. (Kind == "boss" and " | BOSS" or "")
+			return Record
+		end
+		Self:StopFollowing()
+		Self.Status = Info .. " | waiting for enemies"
+		return nil
+	end
+	Self:StopFollowing()
+	Self.Target = nil
+	Self.Status = Info .. " | " .. tostring(Kind)
+	return nil
 end
 
 -- Boss debug log -------------------------------------------------------------
@@ -3890,6 +4286,7 @@ function Suite.Tick(Self)
 		return
 	end
 	Self:TrackWorld()
+	Self:HookRaid()
 	if Self.ForceScan or os.clock() >= (Self.NextScan or 0) then
 		Self.ForceScan = false
 		Self.NextScan = os.clock() + 2
@@ -3921,12 +4318,15 @@ function Suite.Tick(Self)
 	end
 	local Pending = Self.PendingQuest
 	local Warping = Player:GetAttribute("Warping") == true
+	if Warping then
+		Self.WarpSeenAt = os.clock()
+	end
 	if Self.WasWarping and not Warping then
 		Self.SettleUntil = os.clock() + 2.5
 	end
 	Self.WasWarping = Warping
 	Self.Paused = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Self.Native.Kit.isHolding() or Self.Native.HubRules.blocked()
-	if not (Pending and Pending.Authorized) then
+	if not (Pending and Pending.Authorized) and not (Self.Mode == "Raid" and Self.Flags.Farm and Self.RaidStarting) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
 				Self.Paused = true
@@ -3977,6 +4377,7 @@ function Suite.Tick(Self)
 	end
 	local Target
 	Self.Debug = nil
+	Self.LooseEnemies = Self.Flags.Farm and Self.Mode == "Raid"
 	if Self.Flags.Farm then
 		if Self.Mode == "Mobs" then
 			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
@@ -3992,6 +4393,8 @@ function Suite.Tick(Self)
 			Target = Self:DungeonTick(Profile, AttackProfile)
 		elseif Self.Mode == "Starwell" then
 			Target = Self:StarwellTick(Profile, AttackProfile)
+		elseif Self.Mode == "Raid" then
+			Target = Self:RaidTick(Profile, AttackProfile)
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -4789,6 +5192,7 @@ do
 		local Quest = AddTab("Auto Quest")
 		local Rush = AddTab("Boss Rush")
 		local Dungeon = AddTab("Dungeon")
+		local Raid = AddTab("Auto Raid")
 		local Travel = AddTab("Movement/TP")
 		local Settings = AddTab("Settings")
 
@@ -5021,6 +5425,27 @@ do
 		end, "Clear")
 		Note(Dungeon, "To teach me how the dungeon works: press Remote spy Start, leave the dungeon, then go in through the normal entrance by hand, clear a room and finish it. Press Copy spy log and paste it here. Then press Scan once inside and paste that too.", 98)
 		Note(Dungeon, "Auto dungeon fights every enemy (bosses last), opens chests, then uses the levers, oil, lamps and doors it finds, trying the ones that match the on-screen hint first and going to places the hint names (chasm, altar ...). Starwell auto farm does the same and also enters from Heart, leaves when cleared and repeats. Show the hints checks what hint text it reads.", 122)
+
+		-- Auto Raid
+		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
+			Suite:Activate("Raid", Value)
+		end)
+		Controls.RaidStart = Toggle(Raid, "Start raids automatically", Suite.Flags.RaidStart, function(Value)
+			Suite:Set("RaidStart", Value)
+		end)
+		Controls.RaidRepeat = Toggle(Raid, "Repeat raids", Suite.Flags.RaidRepeat, function(Value)
+			Suite:Set("RaidRepeat", Value)
+		end)
+		Suite.RaidNameBox = TextInput(Raid, "Raid name", "Eclipse")
+		Suite.RaidNameBox:Set(Suite.RaidName)
+		Button(Raid, "Save Rhoswen spot here", function()
+			Suite:SaveRaidSpot(true)
+		end, "Save")
+		Button(Raid, "Print visible buttons", function()
+			Suite:PrintButtons()
+		end, "Print")
+		Note(Raid, "Turn on Auto Raid in Spade. It walks to Warden Rhoswen Ashe, talks to her, chooses Raids and your raid name, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, press Print visible buttons, and paste the output.", 122)
+		Note(Raid, "The wave, enemies left and time left show in the status box. The game's own raid messages tell the script when a wave starts, when it is cleared, and when the raid ends.", 62)
 
 		-- Movement / TP
 		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
@@ -5296,6 +5721,7 @@ do
 
 		Suite:LoadKnownTargets()
 		Suite:LoadSkillButtons()
+		Suite:LoadRaidSettings()
 		Select(Farm)
 		if Preferences and Preferences.Visible == false then
 			SetVisible(false)
