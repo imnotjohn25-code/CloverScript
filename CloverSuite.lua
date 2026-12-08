@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-09.43",
+	Version = "2026-12-09.44",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4571,6 +4571,8 @@ end
 
 -- Walks to the prompt and fires it. Returns true once it was fired.
 function Suite.DgInteract(Self, Root, Prompt, At, Why)
+	Self.DgLastGoal = (Why and string.sub(Why, 1, 6) == "stairs") and "down" or "prompt"
+	Self.DgLastPrompt = Prompt
 	local Range = math.max(3, math.min(Prompt.MaxActivationDistance - 2, 8))
 	if (At - Root.Position).Magnitude > Range then
 		Self.Status = "Auto Dungeon: going to " .. string.lower(Prompt.ActionText)
@@ -4922,6 +4924,7 @@ function Suite.DungeonReset(Self)
 	Self.DgGoalText = nil
 	Self.DgAimText = nil
 	Self.DgToolText = nil
+	Self.DgMapTried = false
 	Self.DgNext = nil
 	Self.DgNextBlocked = 0
 	Self.DgAllowRead = false
@@ -4956,6 +4959,23 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	end
 	if Self:DgCard() then
 		return nil
+	end
+	if not Self.DgMapTried and Now - (Self.DgRunStart or Now) > 4 then
+		Self.DgMapTried = true
+		local Gui = Player:FindFirstChildOfClass("PlayerGui")
+		local Banner = Gui and Gui:FindFirstChild("Dungeon")
+		local Kit = Banner and Banner:FindFirstChild("KitBanner")
+		local Bar = Kit and Kit:FindFirstChild("Bar")
+		local MapButton = Bar and Bar:FindFirstChild("Map")
+		if MapButton and MapButton:IsA("GuiButton") then
+			if not FireButton(MapButton) then
+				local X, Y = RawCenter(MapButton)
+				TapRaw(X, Y)
+			end
+			Self:DebugLog("dungeon: pressed the Map button")
+			return nil
+		end
+		Self:DebugLog("dungeon: Map button not found")
 	end
 	local Record = Self:DgEnemy(Root)
 	if Record then
@@ -4992,6 +5012,9 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 			Self.DgBlockStairsUntil = Now + 90
 			Self.DgTryStairs = false
 			Self:DebugLog("dungeon: the stairs are still closed, looking for what opens them")
+		elseif Self.DgLastGoal == "prompt" and Self.DgLastPrompt then
+			Self.DgUsed[Self.DgLastPrompt] = Now + 120
+			Self:DebugLog("dungeon: a ward blocks [" .. tostring(Self.DgLastPrompt.ActionText) .. "] " .. tostring(Self.DgLastPrompt.ObjectText) .. ", trying other things first")
 		elseif Self.DgLastGoal == "next" then
 			Self.DgNextBlocked = Now + 20
 			Self:DebugLog("dungeon: a ward is in the way of the next objective, exploring for 20s")
@@ -5030,7 +5053,7 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	if Self:DgLantern(Root) then
 		return nil
 	end
-	local Prompt, At = Self:DgChoose(Root, "work", 45)
+	local Prompt, At = Self:DgChoose(Root, "work", 140)
 	if Prompt then
 		Self.DgIdleSince = nil
 		Self.DgNearSince = nil
@@ -5077,7 +5100,6 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	if Direction and Now >= (Self.DgBlockStairsUntil or 0) then
 		local Stairs, StairsAt = Self:DgChoose(Root, Direction, 500)
 		if Stairs then
-			Self.DgLastGoal = "down"
 			Self:DgInteract(Root, Stairs, StairsAt, "stairs " .. Direction)
 			return nil
 		end
