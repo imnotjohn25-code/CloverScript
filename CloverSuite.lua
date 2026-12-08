@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-09.42",
+	Version = "2026-12-09.43",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4439,13 +4439,34 @@ function Suite.HookDungeon(Self)
 				local Seen = tostring(A.tool.id) .. "/" .. tostring(A.tool.target)
 				if Seen ~= Self.DgToolText then
 					Self.DgToolText = Seen
-					Self:DebugLog("dungeon tool: " .. Seen)
+					local Fields = {}
+					for Key, Value in A.tool do
+						if type(Value) ~= "table" then
+							table.insert(Fields, tostring(Key) .. "=" .. string.sub(tostring(Value), 1, 40))
+						end
+					end
+					Self:DebugLog("dungeon tool: " .. Seen .. " | " .. table.concat(Fields, ", "))
 				end
+			end
+		elseif Kind == "map" and type(A) == "table" then
+			local Next = A.next
+			if type(Next) == "table" and type(Next.x) == "number" and type(Next.z) == "number" then
+				Self.DgNext = {Room = Next.room, Thing = Next.thing, Storey = Next.storey, Text = Next.text, X = Next.x, Z = Next.z}
+				Self.DgNextBlocked = 0
+				Self.DgAllowRead = false
+				Self.DgNearSince = nil
+				Self:DebugLog(string.format("dungeon next: room=%s thing=%s storey=%s x=%s z=%s | %s", tostring(Next.room), tostring(Next.thing), tostring(Next.storey), tostring(Next.x), tostring(Next.z), tostring(Next.text)))
+			else
+				Self.DgNext = nil
+				Self:DebugLog("dungeon next: none")
 			end
 		elseif Kind == "read" then
 			Self:DebugLog("dungeon read: " .. tostring(A) .. " | " .. tostring(B))
 		elseif Kind == "open" and type(A) == "table" then
 			Self.DgResultAt = nil
+			if typeof(A.origin) == "Vector3" then
+				Self.DgOrigin = A.origin
+			end
 			if typeof(A.back) == "Vector3" and typeof(Self.DgDoorSpot) ~= "Vector3" then
 				Self.DgDoorSpot = A.back
 			end
@@ -4470,6 +4491,12 @@ function Suite.HookDungeon(Self)
 			Self:DebugLog("dungeon note: " .. string.sub(A, 1, 80))
 		end
 	end))
+end
+
+function Suite.DgNextPosition(Self)
+	local Next = Self.DgNext
+	local Origin = Self.DgOrigin or Vector3.new(-40000, 1200, 40000)
+	return Vector3.new(Origin.X + Next.X, Origin.Y - 60 * ((Next.Storey or 1) - 1), Origin.Z + Next.Z)
 end
 
 function Suite.SaveDgDoor(Self)
@@ -4518,11 +4545,14 @@ function Suite.DgChoose(Self, Root, Mode, MaxFlat)
 					local Stairs = string.find(Action, "go down", 1, true) or string.find(Action, "go up", 1, true)
 					local Leave = Self:HasWord(Action .. " " .. string.lower(Prompt.ObjectText), DgLeaveWords)
 					local Reset = string.find(string.lower(Prompt.ObjectText), "reset", 1, true) ~= nil
+					local Lore = Action == "read" or Action == "examine"
 					local Fits = false
 					if Mode == "work" then
-						Fits = not Stairs and not Leave and not Reset
+						Fits = not Stairs and not Leave and not Reset and (not Lore or Self.DgAllowRead == true)
 					elseif Mode == "down" then
 						Fits = string.find(Action, "go down", 1, true) ~= nil
+					elseif Mode == "up" then
+						Fits = string.find(Action, "go up", 1, true) ~= nil
 					elseif Mode == "leave" then
 						Fits = Leave and not Stairs
 					end
@@ -4711,7 +4741,11 @@ function Suite.DgStartTurn(Self, Root, Prompt)
 		end
 		return PA.Z < PB.Z
 	end)
-	Self.DgTurn = {Group = Group, Step = 0, Started = os.clock(), Next = 0, LastPress = 0, Queue = {}, MaxSteps = 4 ^ #Group + 4}
+	local First = {}
+	for Index, Item in Group do
+		table.insert(First, Item)
+	end
+	Self.DgTurn = {Group = Group, Step = 1, Started = os.clock(), Next = 0, LastPress = 0, Queue = First, MaxSteps = 4 ^ #Group + 4}
 	Self:DebugLog("dungeon: mirror puzzle with " .. #Group .. " turn prompts")
 end
 
@@ -4740,10 +4774,20 @@ function Suite.DgLantern(Self, Root)
 			At = Ok and Pivot.Position or nil
 		end
 	end
+	if not At and Self.DgNext and (Self.DgNext.Storey or 1) == DgStorey(Root) then
+		local Pointer = Self:DgNextPosition()
+		if (Pointer - Root.Position).Magnitude < 60 then
+			At = Pointer
+		end
+	end
 	if At and (At - Root.Position).Magnitude > 14 then
+		Self.DgLastGoal = "next"
 		Self.Status = "Auto Dungeon: going to " .. Target
 		Self:Travel(At, true)
 		return true
+	end
+	if not At then
+		return false
 	end
 	Self:StopMotion(false)
 	Self.DgLanternTries[Target] = Tries + 1
@@ -4878,6 +4922,11 @@ function Suite.DungeonReset(Self)
 	Self.DgGoalText = nil
 	Self.DgAimText = nil
 	Self.DgToolText = nil
+	Self.DgNext = nil
+	Self.DgNextBlocked = 0
+	Self.DgAllowRead = false
+	Self.DgNearSince = nil
+	Self.DgTryStairs = false
 end
 
 function Suite.DungeonTick(Self, Profile, AttackProfile)
@@ -4941,7 +4990,11 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 			Wp.Passes = 0
 			Wp.PassActions = Self.DgActions
 			Self.DgBlockStairsUntil = Now + 90
+			Self.DgTryStairs = false
 			Self:DebugLog("dungeon: the stairs are still closed, looking for what opens them")
+		elseif Self.DgLastGoal == "next" then
+			Self.DgNextBlocked = Now + 20
+			Self:DebugLog("dungeon: a ward is in the way of the next objective, exploring for 20s")
 		elseif Self.DgLastGoal == "spot" then
 			Self:DebugLog("dungeon: a ward blocks spot " .. tostring(Wp.Index) .. ", skipping it for 3 minutes")
 			Self.DgSpotBlock[Storey * 100 + Wp.Index] = Now + 180
@@ -4977,9 +5030,11 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	if Self:DgLantern(Root) then
 		return nil
 	end
-	local Prompt, At = Self:DgChoose(Root, "work", 70)
+	local Prompt, At = Self:DgChoose(Root, "work", 45)
 	if Prompt then
 		Self.DgIdleSince = nil
+		Self.DgNearSince = nil
+		Self.DgTryStairs = false
 		if string.lower(Prompt.ActionText) == "turn" then
 			Self:DgStartTurn(Root, Prompt)
 			return nil
@@ -4987,9 +5042,53 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		Self:DgInteract(Root, Prompt, At, "used")
 		return nil
 	end
-	-- Nothing near: visit the next known spot of this storey.
+	-- The game's own pointer to the next objective of this storey.
+	local Next = Self.DgNext
+	if Next and (Next.Storey or Storey) == Storey and Now >= (Self.DgNextBlocked or 0) then
+		local Pointer = Self:DgNextPosition()
+		local Delta = Pointer - Root.Position
+		if Vector3.new(Delta.X, 0, Delta.Z).Magnitude > 18 or math.abs(Delta.Y) > 20 then
+			Self.DgLastGoal = "next"
+			Self.DgNearSince = nil
+			Self.Status = string.format("Auto Dungeon: going to %s (%s)", tostring(Next.Room), tostring(Next.Thing))
+			Self:Travel(Pointer, true)
+			return nil
+		end
+		-- At the pointer and nothing to press: look around, then allow the lore plaques.
+		Self.DgNearSince = Self.DgNearSince or Now
+		if Now - Self.DgNearSince > 10 and not Self.DgAllowRead then
+			Self.DgAllowRead = true
+			Self:DebugLog("dungeon: nothing to press at the pointer, allowing plaques")
+		end
+		if Now - Self.DgNearSince < 25 then
+			Self.Status = string.format("Auto Dungeon: at %s (%s), looking around", tostring(Next.Room), tostring(Next.Thing))
+			return nil
+		end
+	end
+	-- Stairs: when the pointer says the next objective is on another storey, or after a quiet pass.
+	local Direction
+	if Next and (Next.Storey or Storey) > Storey then
+		Direction = "down"
+	elseif Next and (Next.Storey or Storey) < Storey then
+		Direction = "up"
+	elseif Self.DgTryStairs and Storey < 3 then
+		Direction = "down"
+	end
+	if Direction and Now >= (Self.DgBlockStairsUntil or 0) then
+		local Stairs, StairsAt = Self:DgChoose(Root, Direction, 500)
+		if Stairs then
+			Self.DgLastGoal = "down"
+			Self:DgInteract(Root, Stairs, StairsAt, "stairs " .. Direction)
+			return nil
+		end
+	end
+	-- Otherwise explore the known spots of this storey.
 	local List = Suite.DgWaypoints[Storey]
-	if List and not Wp.Done then
+	if List then
+		if Now < (Wp.WaitUntil or 0) then
+			Self.Status = "Auto Dungeon: nothing left to do here, waiting"
+			return nil
+		end
 		local Spot = List[Wp.Index]
 		if Spot and Now < (Self.DgSpotBlock[Storey * 100 + Wp.Index] or 0) then
 			Wp.Index += 1
@@ -5015,49 +5114,18 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		end
 		-- Finished a pass over every spot of this storey.
 		Wp.Passes += 1
-		if Self.DgActions == Wp.PassActions or Wp.Passes >= 4 or Now - Wp.Since > 480 then
-			Wp.Done = true
-			Self:DebugLog("dungeon: storey " .. Storey .. " finished")
-		else
-			Wp.PassActions = Self.DgActions
-			Wp.Index = 1
-		end
-		return nil
-	end
-	-- Storey finished: stairs down (the last storey just waits for the boss).
-	if Storey < 3 and Now >= (Self.DgBlockStairsUntil or 0) then
-		local Stairs, StairsAt = Self:DgChoose(Root, "down", 500)
-		if Stairs then
-			Self.DgLastGoal = "down"
-			Self:DgInteract(Root, Stairs, StairsAt, "stairs")
-			return nil
-		end
-		Self.Status = "Auto Dungeon: looking for the stairs down"
-		Self.DgLastGoal = nil
-		Wp.Done = false
 		Wp.Index = 1
-		Self.DgPromptCache = nil
-		return nil
-	end
-	if Storey < 3 then
-		Self.Status = "Auto Dungeon: stairs closed, waiting for something to open them"
-		Self.DgLastGoal = nil
-		if Now >= (Self.DgBlockStairsUntil or 0) - 1 then
-			Wp.Done = false
-			Wp.Index = 1
-			Wp.Passes = 0
-			Wp.PassActions = Self.DgActions
+		if Self.DgActions == Wp.PassActions then
+			Wp.WaitUntil = Now + 15
+			Self.DgAllowRead = true
+			Self.DgTryStairs = true
+			Self:DebugLog("dungeon: storey " .. Storey .. ": nothing new on a full pass")
 		end
+		Wp.PassActions = Self.DgActions
 		return nil
 	end
 	Self.DgIdleSince = Self.DgIdleSince or Now
 	Self.Status = "Auto Dungeon: waiting for the boss"
-	if Now - Self.DgIdleSince > 60 then
-		Self.DgIdleSince = Now
-		Wp.Done = false
-		Wp.Index = 1
-		Wp.Passes = 0
-	end
 	return nil
 end
 
