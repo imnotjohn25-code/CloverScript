@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-09.40",
+	Version = "2026-12-09.41",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4443,7 +4443,13 @@ function Suite.HookDungeon(Self)
 				Self.DgLanternOutAt = Now
 				Self:DebugLog("dungeon: the lantern went out")
 			end
+		elseif Kind == "offer" then
+			Self.DgOfferAt = Now
+			Self:DebugLog("dungeon: the game offered a saved run")
 		elseif Kind == "note" and type(A) == "string" then
+			if string.find(A, "ward throws you back", 1, true) then
+				Self.DgWardAt = Now
+			end
 			Self:DebugLog("dungeon note: " .. string.sub(A, 1, 80))
 		end
 	end))
@@ -4731,10 +4737,50 @@ function Suite.DgLantern(Self, Root)
 	return true
 end
 
+function Suite.DgDescribe(Self, Root)
+	local Parts = {}
+	for Index, Prompt in Self:DgPrompts() do
+		if Prompt.Parent and Prompt.Enabled then
+			local At = PromptPosition(Prompt)
+			if At and (At - Root.Position).Magnitude < 90 then
+				table.insert(Parts, string.format("%s/%s@%.0f", Prompt.ActionText, Prompt.ObjectText, (At - Root.Position).Magnitude))
+			end
+		end
+	end
+	local Count = 0
+	for Model, Record in Self.Enemies do
+		if Self:ValidEnemy(Record) then
+			Count += 1
+		end
+	end
+	Self:DebugLog(string.format("dungeon: at %.0f,%.0f,%.0f | enemies tracked %d | prompts near: %s", Root.Position.X, Root.Position.Y, Root.Position.Z, Count, table.concat(Parts, "; ", 1, math.min(#Parts, 12))))
+end
+
 function Suite.DungeonEnter(Self, Root)
 	local Now = os.clock()
 	Self:StopFollowing()
 	Self.Target = nil
+	-- The game offers CONTINUE / START OVER when a run is saved. Always start fresh so the floors begin in a known state.
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	local Cards = Gui and Gui:FindFirstChild("DungeonKitCards")
+	local Card = Cards and Cards:FindFirstChild("Card")
+	local Secondary = Card and Card:FindFirstChild("Secondary")
+	if Self.DgOfferAt and Now - Self.DgOfferAt < 20 then
+		if Secondary and Secondary:IsA("GuiButton") and EffectivelyVisible(Secondary) and ButtonLabel(Secondary) == "start over" and Now - (Self.DgNextCard or 0) > 1.2 then
+			Self.DgNextCard = Now
+			if not FireButton(Secondary) then
+				local X, Y = RawCenter(Secondary)
+				TapRaw(X, Y)
+			end
+			Self:DebugLog("dungeon: pressed START OVER")
+		elseif Now - Self.DgOfferAt > 3 and Self.DgRemote and Now - (Self.DgStartSent or 0) > 6 then
+			Self.DgStartSent = Now
+			pcall(Self.DgRemote.FireServer, Self.DgRemote, "start", "StarlessWell", "fresh")
+			Self:DebugLog("dungeon: sent start fresh")
+		end
+		Self.Status = "Auto Dungeon: starting a fresh run"
+		return nil
+	end
 	if Now < (Self.DgNextEnter or 0) then
 		Self.Status = string.format("Auto Dungeon: next run in %ds (runs %d)", math.ceil(Self.DgNextEnter - Now), Self.DgRuns or 0)
 		return nil
@@ -4794,6 +4840,8 @@ function Suite.DungeonReset(Self)
 	Self.DgState = nil
 	Self.DgNextTool = 0
 	Self.DgPromptCache = nil
+	Self.DgBlockStairsUntil = 0
+	Self.DgWardAt = nil
 end
 
 function Suite.DungeonTick(Self, Profile, AttackProfile)
@@ -4848,6 +4896,25 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		Self:DebugLog("dungeon: storey " .. Storey)
 	end
 	local Wp = Self.DgWp
+	if Self.DgWardAt and Now - Self.DgWardAt < 3 then
+		Self.DgWardAt = nil
+		Self.DgWardHits = (Self.DgWardHits or 0) + 1
+		if Self.DgLastGoal == "down" then
+			Wp.Done = false
+			Wp.Index = 1
+			Wp.Passes = 0
+			Wp.PassActions = Self.DgActions
+			Self.DgBlockStairsUntil = Now + 45
+			Self:DebugLog("dungeon: the stairs are still closed, looking for what opens them")
+		elseif Self.DgLastGoal == "spot" then
+			Self:DebugLog("dungeon: a ward blocks spot " .. tostring(Wp.Index) .. ", skipping it")
+			Wp.Index += 1
+		end
+	end
+	if Now - (Self.DgDescribed or 0) > 20 then
+		Self.DgDescribed = Now
+		Self:DgDescribe(Root)
+	end
 	-- After the boss: keep looting, open the chests, then the exit.
 	if Self.DgResultAt then
 		local Prompt, At = Self:DgChoose(Root, "work", 200)
@@ -4889,6 +4956,7 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		local Spot = List[Wp.Index]
 		if Spot then
 			if (Spot - Root.Position).Magnitude > 12 then
+				Self.DgLastGoal = "spot"
 				Self.Status = string.format("Auto Dungeon: storey %d, checking spot %d/%d", Storey, Wp.Index, #List)
 				Self:Travel(Spot, true)
 				Wp.Arrived = nil
@@ -4916,16 +4984,29 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		return nil
 	end
 	-- Storey finished: stairs down (the last storey just waits for the boss).
-	if Storey < 3 then
+	if Storey < 3 and Now >= (Self.DgBlockStairsUntil or 0) then
 		local Stairs, StairsAt = Self:DgChoose(Root, "down", 500)
 		if Stairs then
+			Self.DgLastGoal = "down"
 			Self:DgInteract(Root, Stairs, StairsAt, "stairs")
 			return nil
 		end
 		Self.Status = "Auto Dungeon: looking for the stairs down"
+		Self.DgLastGoal = nil
 		Wp.Done = false
 		Wp.Index = 1
 		Self.DgPromptCache = nil
+		return nil
+	end
+	if Storey < 3 then
+		Self.Status = "Auto Dungeon: stairs closed, waiting for something to open them"
+		Self.DgLastGoal = nil
+		if Now >= (Self.DgBlockStairsUntil or 0) - 1 then
+			Wp.Done = false
+			Wp.Index = 1
+			Wp.Passes = 0
+			Wp.PassActions = Self.DgActions
+		end
 		return nil
 	end
 	Self.DgIdleSince = Self.DgIdleSince or Now
