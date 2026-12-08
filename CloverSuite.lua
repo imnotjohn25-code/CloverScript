@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-08.39",
+	Version = "2026-12-09.40",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -112,7 +112,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Raid" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Raid" or Preferences.Mode == "Dungeon" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
@@ -3348,7 +3348,7 @@ function Suite.UpdateStatus(Self)
 	end
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
-		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Raid = "Auto Raid", Quest = "Auto Quest"}
+		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Raid = "Auto Raid", Dungeon = "Auto Dungeon", Quest = "Auto Quest"}
 		local Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 		if Label.Text ~= Text then
 			Label.Text = Text
@@ -4396,6 +4396,549 @@ function Suite.BossWatch(Self, Record)
 	Self:RequestStream(Record.Root.Position)
 end
 
+-- Auto Dungeon (The Starless Well) -----------------------------------------------
+-- Built from a recorded run. The Well has three storeys (y about 1200, 1140, 1080) with a fixed layout:
+-- enter at the well door, clear the mobs, take keys, open chests, pull levers, turn the mirrors, light the sockets with
+-- the lantern (DungeonV2:FireServer("tool")), go down the stairs, kill the boss, press KEEP LOOTING, open the boss
+-- chest and leave. Everything is driven by the game's own prompts and DungeonV2 messages.
+Suite.DgWaypoints = {
+	[1] = {Vector3.new(-39880, 1200, 40000), Vector3.new(-40000, 1200, 39900), Vector3.new(-40000, 1200, 39967), Vector3.new(-40150, 1200, 40024), Vector3.new(-39900, 1200, 39971)},
+	[2] = {Vector3.new(-40000, 1140, 39884), Vector3.new(-40150, 1156, 40010), Vector3.new(-39960, 1140, 40044), Vector3.new(-39855, 1140, 39962)},
+	[3] = {Vector3.new(-40024, 1080, 40100), Vector3.new(-39940, 1080, 40100), Vector3.new(-40000, 1078, 40010)}
+}
+local DgSkipWords = {"talk", "hint", "shop", "trade", "bye"}
+local DgLeaveWords = {"leave", "exit", "surface", "return", "outside"}
+
+function Suite.HookDungeon(Self)
+	if Self.DgHooked then
+		return
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("DungeonV2", true)
+	if not Remote or not Remote:IsA("RemoteEvent") then
+		return
+	end
+	Self.DgHooked = true
+	Self.DgRemote = Remote
+	table.insert(Self.Connections, Remote.OnClientEvent:Connect(function(Kind, A, B, C)
+		if Self.Dead then
+			return
+		end
+		local Now = os.clock()
+		if Kind == "state" and type(A) == "table" then
+			Self.DgState = A
+		elseif Kind == "open" and type(A) == "table" then
+			Self.DgResultAt = nil
+			if typeof(A.back) == "Vector3" and typeof(Self.DgDoorSpot) ~= "Vector3" then
+				Self.DgDoorSpot = A.back
+			end
+			Self:DebugLog("dungeon: opened " .. tostring(A.run))
+		elseif Kind == "result" then
+			Self.DgResultAt = Now
+			Self:DebugLog("dungeon: boss result received")
+		elseif Kind == "fx" then
+			if A == "solved" then
+				Self.DgSolvedAt = Now
+			elseif A == "lanternOut" then
+				Self.DgLanternOutAt = Now
+				Self:DebugLog("dungeon: the lantern went out")
+			end
+		elseif Kind == "note" and type(A) == "string" then
+			Self:DebugLog("dungeon note: " .. string.sub(A, 1, 80))
+		end
+	end))
+end
+
+function Suite.SaveDgDoor(Self)
+	local Root = Self.Root
+	if not Root then
+		Self:Notify("Auto Dungeon", "Character is not ready.", 5, "warn")
+		return
+	end
+	Self.DgDoorSpot = Root.Position
+	Self:Notify("Auto Dungeon", "Saved this spot as the Starless Well door.", 5, "success")
+end
+
+local function DgStorey(Root)
+	local Y = Root.Position.Y
+	return Y > 1170 and 1 or (Y > 1110 and 2 or 3)
+end
+
+function Suite.DgPrompts(Self, Force)
+	local Now = os.clock()
+	if Force or not Self.DgPromptCache or Now >= (Self.DgPromptExpires or 0) then
+		local List = {}
+		for Index, Object in workspace:GetDescendants() do
+			if Object:IsA("ProximityPrompt") then
+				table.insert(List, Object)
+			end
+		end
+		Self.DgPromptCache = List
+		Self.DgPromptExpires = Now + 2
+	end
+	return Self.DgPromptCache
+end
+
+-- Mode "work": every prompt that is not stairs or the exit. "down": Go down. "leave": exit words.
+function Suite.DgChoose(Self, Root, Mode, MaxFlat)
+	local Now = os.clock()
+	local Best, BestAt, Cost
+	local Candidates = {}
+	for Index, Prompt in Self:DgPrompts() do
+		if Prompt.Parent and Prompt.Enabled then
+			local Action = string.lower(Prompt.ActionText)
+			local At = PromptPosition(Prompt)
+			if At and Action ~= "" and not Self:HasWord(Action, DgSkipWords) then
+				local Delta = At - Root.Position
+				local Flat = Vector3.new(Delta.X, 0, Delta.Z).Magnitude
+				if math.abs(Delta.Y) < 25 and Flat < (MaxFlat or 450) then
+					local Stairs = string.find(Action, "go down", 1, true) or string.find(Action, "go up", 1, true)
+					local Leave = Self:HasWord(Action .. " " .. string.lower(Prompt.ObjectText), DgLeaveWords)
+					local Fits = false
+					if Mode == "work" then
+						Fits = not Stairs and not Leave
+					elseif Mode == "down" then
+						Fits = string.find(Action, "go down", 1, true) ~= nil
+					elseif Mode == "leave" then
+						Fits = Leave and not Stairs
+					end
+					if Fits and Now - (Self.DgUsed[Prompt] or -1000) > 25 then
+						local Distance = Delta.Magnitude
+						if not Cost or Distance < Cost then
+							Best, BestAt, Cost = Prompt, At, Distance
+						end
+					end
+				end
+			end
+		end
+	end
+	return Best, BestAt
+end
+
+-- Walks to the prompt and fires it. Returns true once it was fired.
+function Suite.DgInteract(Self, Root, Prompt, At, Why)
+	local Range = math.max(3, math.min(Prompt.MaxActivationDistance - 2, 8))
+	if (At - Root.Position).Magnitude > Range then
+		Self.Status = "Auto Dungeon: going to " .. string.lower(Prompt.ActionText)
+		Self:Travel(At, true)
+		return false
+	end
+	Self:StopMotion(false)
+	FirePrompt(Prompt)
+	-- Retry a prompt after a minute (a door may need a key or a puzzle first), but only count it as progress once.
+	Self.DgUsed[Prompt] = os.clock() + 35
+	if not Self.DgSeen[Prompt] then
+		Self.DgSeen[Prompt] = true
+		Self.DgActions += 1
+	end
+	Self.Status = "Auto Dungeon: " .. string.lower(Prompt.ActionText)
+	Self:DebugLog(string.format("dungeon: %s [%s] %s at %.0f,%.0f,%.0f", Why or "used", Prompt.ActionText, Prompt.ObjectText, At.X, At.Y, At.Z))
+	return true
+end
+
+-- Closes the pop-up cards (read notes) and presses KEEP LOOTING after the boss. Never presses LEAVE.
+function Suite.DgCard(Self)
+	if os.clock() < (Self.DgNextCard or 0) then
+		return false
+	end
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	local Cards = Gui and Gui:FindFirstChild("DungeonKitCards")
+	local Card = Cards and Cards:FindFirstChild("Card")
+	local Primary = Card and Card:FindFirstChild("Primary")
+	if not Primary or not Primary:IsA("GuiButton") or not EffectivelyVisible(Primary) then
+		return false
+	end
+	local Label = ButtonLabel(Primary)
+	if Label ~= "keep looting" and Label ~= "close" and Label ~= "ok" and Label ~= "continue" and Label ~= "claim" then
+		return false
+	end
+	Self.DgNextCard = os.clock() + 1.2
+	if not FireButton(Primary) then
+		local X, Y = RawCenter(Primary)
+		TapRaw(X, Y)
+	end
+	Self:DebugLog("dungeon: pressed " .. Label)
+	Self.Status = "Auto Dungeon: " .. Label
+	return true
+end
+
+function Suite.DgEnemy(Self, Root)
+	Self:ScanOutsideEnemies()
+	local Now = os.clock()
+	local Best, Cost, BestBoss, BossCost
+	for Model, Record in Self.Enemies do
+		if Self:ValidEnemy(Record) and (Self.IgnoreEnemy[Record] or 0) < Now then
+			local Delta = Record.Root.Position - Root.Position
+			local Flat = Vector3.new(Delta.X, 0, Delta.Z).Magnitude
+			if math.abs(Delta.Y) < 30 and Flat < 260 then
+				local Definition = Self.Native.Enemies.get(Record.Id)
+				local Boss = Definition ~= nil and Self:IsBoss(Definition, Model)
+				if Boss then
+					if not BossCost or Delta.Magnitude < BossCost then
+						BestBoss, BossCost = Record, Delta.Magnitude
+					end
+				elseif not Cost or Delta.Magnitude < Cost then
+					Best, Cost = Record, Delta.Magnitude
+				end
+			end
+		end
+	end
+	return Best or BestBoss
+end
+
+function Suite.DgFight(Self, AttackProfile, Record)
+	local Now = os.clock()
+	if Self.FightRecord ~= Record then
+		Self.FightRecord = Record
+		Self.FightSince = Now
+	elseif Now - Self.FightSince > 120 then
+		Self.IgnoreEnemy[Record] = Now + 60
+		Self.FightRecord = nil
+		return nil
+	end
+	Self.Target = Record
+	Self:RequestStream(Record.Root.Position)
+	if not Self:EnsureMotion() then
+		Self.Status = "Waiting for character movement control"
+		return nil
+	end
+	Self.Motion.Target = Record
+	Self.Motion.Profile = AttackProfile
+	Self:MotionStep()
+	return Record
+end
+
+-- The mirror puzzle: press the "Turn" prompts like an odometer until the game says "solved".
+function Suite.DgTurnStep(Self, Root)
+	local Turn = Self.DgTurn
+	local Now = os.clock()
+	if (Self.DgSolvedAt or 0) > Turn.Started then
+		Self:DebugLog("dungeon: mirrors solved after " .. Turn.Step .. " steps")
+		for Index, Prompt in Turn.Group do
+			Self.DgUsed[Prompt] = Now + 300
+		end
+		Self.DgActions += 1
+		Self.DgTurn = nil
+		return
+	end
+	if Turn.Step > Turn.MaxSteps then
+		Self:DebugLog("dungeon: mirrors not solved, giving up")
+		for Index, Prompt in Turn.Group do
+			Self.DgUsed[Prompt] = Now + 300
+		end
+		Self.DgTurn = nil
+		return
+	end
+	if Now < Turn.Next then
+		Self.Status = "Auto Dungeon: turning the mirrors (" .. Turn.Step .. ")"
+		return
+	end
+	if #Turn.Queue == 0 then
+		if Now - Turn.LastPress < 1.3 and Turn.Step > 0 then
+			return
+		end
+		local N = Turn.Step
+		local Index = 1
+		table.insert(Turn.Queue, Turn.Group[1])
+		local M = N + 1
+		while M % 4 == 0 and Index < #Turn.Group do
+			Index += 1
+			table.insert(Turn.Queue, Turn.Group[Index])
+			M = M // 4
+		end
+		Turn.Step += 1
+	end
+	local Prompt = Turn.Queue[1]
+	if not Prompt or not Prompt.Parent then
+		table.remove(Turn.Queue, 1)
+		return
+	end
+	local At = PromptPosition(Prompt)
+	if not At then
+		table.remove(Turn.Queue, 1)
+		return
+	end
+	if (At - Root.Position).Magnitude > 6 then
+		Self:Travel(At, true)
+		return
+	end
+	Self:StopMotion(false)
+	FirePrompt(Prompt)
+	table.remove(Turn.Queue, 1)
+	Turn.LastPress = Now
+	Turn.Next = Now + 0.7
+end
+
+function Suite.DgStartTurn(Self, Root, Prompt)
+	local At = PromptPosition(Prompt)
+	local Group = {}
+	for Index, Other in Self:DgPrompts() do
+		if Other.Parent and Other.Enabled and string.lower(Other.ActionText) == "turn" then
+			local OtherAt = PromptPosition(Other)
+			if OtherAt and (OtherAt - At).Magnitude < 70 and math.abs(OtherAt.Y - At.Y) < 10 then
+				table.insert(Group, Other)
+			end
+		end
+	end
+	table.sort(Group, function(A, B)
+		local PA, PB = PromptPosition(A), PromptPosition(B)
+		if math.abs(PA.X - PB.X) > 1 then
+			return PA.X < PB.X
+		end
+		return PA.Z < PB.Z
+	end)
+	Self.DgTurn = {Group = Group, Step = 0, Started = os.clock(), Next = 0, LastPress = 0, Queue = {}, MaxSteps = 4 ^ #Group + 4}
+	Self:DebugLog("dungeon: mirror puzzle with " .. #Group .. " turn prompts")
+end
+
+-- Lights a socket with the lantern when the game says it has a target.
+function Suite.DgLantern(Self, Root)
+	local State = Self.DgState
+	local Tool = State and State.tool
+	if type(Tool) ~= "table" or not Self.DgRemote then
+		return false
+	end
+	local Target = Tool.target
+	if type(Target) ~= "string" or Target == "" then
+		return false
+	end
+	local Tries = Self.DgLanternTries[Target] or 0
+	if Tries >= 3 or os.clock() < (Self.DgNextTool or 0) then
+		return false
+	end
+	local Object = workspace:FindFirstChild(Target, true)
+	local At
+	if Object then
+		if Object:IsA("BasePart") then
+			At = Object.Position
+		elseif Object:IsA("Model") then
+			local Ok, Pivot = pcall(Object.GetPivot, Object)
+			At = Ok and Pivot.Position or nil
+		end
+	end
+	if At and (At - Root.Position).Magnitude > 14 then
+		Self.Status = "Auto Dungeon: going to " .. Target
+		Self:Travel(At, true)
+		return true
+	end
+	Self:StopMotion(false)
+	Self.DgLanternTries[Target] = Tries + 1
+	Self.DgNextTool = os.clock() + 2.5
+	Self.DgActions += 1
+	pcall(Self.DgRemote.FireServer, Self.DgRemote, "tool")
+	Self:DebugLog("dungeon: lantern used on " .. Target .. " (try " .. (Tries + 1) .. ")")
+	Self.Status = "Auto Dungeon: lighting " .. Target
+	return true
+end
+
+function Suite.DungeonEnter(Self, Root)
+	local Now = os.clock()
+	Self:StopFollowing()
+	Self.Target = nil
+	if Now < (Self.DgNextEnter or 0) then
+		Self.Status = string.format("Auto Dungeon: next run in %ds (runs %d)", math.ceil(Self.DgNextEnter - Now), Self.DgRuns or 0)
+		return nil
+	end
+	local Prompt, At = Self:FindKeywordPrompt({"starless"}, Root.Position, 5)
+	if Prompt and At then
+		Self.DgDoorSpot = At
+	else
+		At = Self.DgDoorSpot
+		if typeof(At) ~= "Vector3" then
+			Self.Status = "Auto Dungeon: stand at the Starless Well door and press Save door spot here"
+			return nil
+		end
+		if (At - Root.Position).Magnitude > 20 then
+			Self.Status = "Auto Dungeon: going to the Starless Well door"
+			Self:Travel(At, true)
+			return nil
+		end
+		for Index, Other in Self:DgPrompts() do
+			if Other.Parent and Other.Enabled and string.find(string.lower(Other.ActionText), "enter", 1, true) then
+				local OtherAt = PromptPosition(Other)
+				if OtherAt and (OtherAt - Root.Position).Magnitude < 25 then
+					Prompt, At = Other, OtherAt
+					break
+				end
+			end
+		end
+		if not Prompt then
+			Self.Status = "Auto Dungeon: at the door spot but no Enter prompt found"
+			return nil
+		end
+	end
+	if (At - Root.Position).Magnitude > math.max(3, math.min(Prompt.MaxActivationDistance - 2, 8)) then
+		Self.Status = "Auto Dungeon: going to the Starless Well door"
+		Self:Travel(At, true)
+		return nil
+	end
+	Self:StopMotion(false)
+	if Now - (Self.DgFired or 0) > 4 then
+		Self.DgFired = Now
+		FirePrompt(Prompt)
+		Self:DebugLog("dungeon: pressed Enter at the door")
+	end
+	Self.Status = "Auto Dungeon: entering the Starless Well"
+	return nil
+end
+
+function Suite.DungeonReset(Self)
+	Self.DgUsed = {}
+	Self.DgSeen = {}
+	Self.DgActions = 0
+	Self.DgTurn = nil
+	Self.DgLanternTries = {}
+	Self.DgWp = nil
+	Self.DgStoreyKey = nil
+	Self.DgResultAt = nil
+	Self.DgState = nil
+	Self.DgNextTool = 0
+	Self.DgPromptCache = nil
+end
+
+function Suite.DungeonTick(Self, Profile, AttackProfile)
+	Self.PendingQuest = nil
+	local Now = os.clock()
+	local Root = Self.Root
+	if not Self.DgUsed then
+		Self:DungeonReset()
+	end
+	if Player:GetAttribute("Dungeon") ~= "StarlessWell" then
+		if Self.DgWasInside then
+			Self.DgWasInside = false
+			Self.DgRuns = (Self.DgRuns or 0) + 1
+			Self.DgNextEnter = Now + 5
+			Self:DungeonReset()
+			Self:StopMotion(false)
+			Self.SettleUntil = Now + 2
+			Self:DebugLog("dungeon: left the Well, runs " .. Self.DgRuns)
+		end
+		return Self:DungeonEnter(Root)
+	end
+	if not Self.DgWasInside then
+		Self.DgWasInside = true
+		Self:DungeonReset()
+		Self.DgRunStart = Now
+		Self.SettleUntil = Now + 2
+	end
+	if Self:DgCard() then
+		return nil
+	end
+	local Record = Self:DgEnemy(Root)
+	if Record then
+		Self.DgIdleSince = nil
+		local Fighting = Self:DgFight(AttackProfile, Record)
+		if Fighting then
+			Self.Status = "Auto Dungeon: fighting " .. Record.Model.Name
+			return Fighting
+		end
+	end
+	Self:StopFollowing()
+	Self.Target = nil
+	if Self.DgTurn then
+		Self:DgTurnStep(Root)
+		return nil
+	end
+	local Storey = DgStorey(Root)
+	local Key = tostring(Storey)
+	if Self.DgStoreyKey ~= Key then
+		Self.DgStoreyKey = Key
+		Self.DgWp = {Index = 1, Passes = 0, PassActions = Self.DgActions, Since = Now, Done = false}
+		Self.DgPromptCache = nil
+		Self:DebugLog("dungeon: storey " .. Storey)
+	end
+	local Wp = Self.DgWp
+	-- After the boss: keep looting, open the chests, then the exit.
+	if Self.DgResultAt then
+		local Prompt, At = Self:DgChoose(Root, "work", 200)
+		if Prompt then
+			Self:DgInteract(Root, Prompt, At, "loot")
+			Self.DgIdleSince = nil
+			return nil
+		end
+		Prompt, At = Self:DgChoose(Root, "leave", 450)
+		if Prompt then
+			Self:DgInteract(Root, Prompt, At, "leave")
+			return nil
+		end
+		Self.DgIdleSince = Self.DgIdleSince or Now
+		Self.Status = "Auto Dungeon: boss done, looking for the exit"
+		if Now - Self.DgIdleSince > 30 and Now - (Self.DgNotified or 0) > 120 then
+			Self.DgNotified = Now
+			Self:Notify("Auto Dungeon", "The boss is done but I cannot find the exit door. Stand next to it, press Scan surroundings on Home, and send me the report.", 10, "warn")
+		end
+		return nil
+	end
+	-- Mirrors / levers / keys / chests / sockets in reach.
+	if Self:DgLantern(Root) then
+		return nil
+	end
+	local Prompt, At = Self:DgChoose(Root, "work", 70)
+	if Prompt then
+		Self.DgIdleSince = nil
+		if string.lower(Prompt.ActionText) == "turn" then
+			Self:DgStartTurn(Root, Prompt)
+			return nil
+		end
+		Self:DgInteract(Root, Prompt, At, "used")
+		return nil
+	end
+	-- Nothing near: visit the next known spot of this storey.
+	local List = Suite.DgWaypoints[Storey]
+	if List and not Wp.Done then
+		local Spot = List[Wp.Index]
+		if Spot then
+			if (Spot - Root.Position).Magnitude > 12 then
+				Self.Status = string.format("Auto Dungeon: storey %d, checking spot %d/%d", Storey, Wp.Index, #List)
+				Self:Travel(Spot, true)
+				Wp.Arrived = nil
+				return nil
+			end
+			Wp.Arrived = Wp.Arrived or Now
+			if Now - Wp.Arrived < 1.5 then
+				Self.DgPromptCache = nil
+				Self.Status = "Auto Dungeon: looking around"
+				return nil
+			end
+			Wp.Index += 1
+			Wp.Arrived = nil
+			return nil
+		end
+		-- Finished a pass over every spot of this storey.
+		Wp.Passes += 1
+		if Self.DgActions == Wp.PassActions or Wp.Passes >= 4 or Now - Wp.Since > 480 then
+			Wp.Done = true
+			Self:DebugLog("dungeon: storey " .. Storey .. " finished")
+		else
+			Wp.PassActions = Self.DgActions
+			Wp.Index = 1
+		end
+		return nil
+	end
+	-- Storey finished: stairs down (the last storey just waits for the boss).
+	if Storey < 3 then
+		local Stairs, StairsAt = Self:DgChoose(Root, "down", 500)
+		if Stairs then
+			Self:DgInteract(Root, Stairs, StairsAt, "stairs")
+			return nil
+		end
+		Self.Status = "Auto Dungeon: looking for the stairs down"
+		Wp.Done = false
+		Wp.Index = 1
+		Self.DgPromptCache = nil
+		return nil
+	end
+	Self.DgIdleSince = Self.DgIdleSince or Now
+	Self.Status = "Auto Dungeon: waiting for the boss"
+	if Now - Self.DgIdleSince > 60 then
+		Self.DgIdleSince = Now
+		Wp.Done = false
+		Wp.Index = 1
+		Wp.Passes = 0
+	end
+	return nil
+end
+
 -- Auto Devil Union ---------------------------------------------------------------
 -- The game: choose the Devil slot (the hotbar face), then use Z/X/C/V, each one is a union. A transformation sets the
 -- player attribute DevilForm until it ends. When it has ended and the cooldown is over, transform again.
@@ -4538,6 +5081,7 @@ function Suite.Tick(Self)
 	Self:TrackWorld()
 	Self:HookRaid()
 	Self:HookRush()
+	Self:HookDungeon()
 	if Self.ForceScan or os.clock() >= (Self.NextScan or 0) then
 		Self.ForceScan = false
 		Self.NextScan = os.clock() + 2
@@ -4581,7 +5125,7 @@ function Suite.Tick(Self)
 		Self.SettleUntil = os.clock() + 2.5
 	end
 	Self.WasWarping = Warping
-	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter))
+	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter) or Self.Mode == "Dungeon")
 	local Reason
 	if GuiService.MenuIsOpen then
 		Reason = "Roblox menu is open"
@@ -4600,7 +5144,7 @@ function Suite.Tick(Self)
 	end
 	Self.Paused = Reason ~= nil
 	Self.PauseReason = Reason
-	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush") and Self.Flags.Farm) then
+	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon") and Self.Flags.Farm) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
 				Self.Paused = true
@@ -4655,7 +5199,7 @@ function Suite.Tick(Self)
 	end
 	local Target
 	Self.Debug = nil
-	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush")
+	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon")
 	if Self.Flags.Farm then
 		if Self.Mode == "Mobs" then
 			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
@@ -4669,6 +5213,8 @@ function Suite.Tick(Self)
 			Target = Self:BossRushTick(Profile, AttackProfile)
 		elseif Self.Mode == "Raid" then
 			Target = Self:RaidTick(Profile, AttackProfile)
+		elseif Self.Mode == "Dungeon" then
+			Target = Self:DungeonTick(Profile, AttackProfile)
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -5475,6 +6021,7 @@ do
 		local Quest = AddTab("Auto Quest")
 		local Rush = AddTab("Boss Rush")
 		local Raid = AddTab("Auto Raid")
+		local Dungeon = AddTab("Dungeon")
 		local Travel = AddTab("Movement/TP")
 		local Settings = AddTab("Settings")
 
@@ -5734,6 +6281,14 @@ do
 		Note(Rush, "Auto enter: walks to the Gauntlet Spire door, holds the prompt, climbs the highest unlocked chapter (the Summit), kills the boss, and starts again once the game sends you out. Turn it off to use the old mode that only attacks a boss when you are already inside.", 86)
 		Note(Rush, "Old mode: only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 		-- Auto Raid
+		Suite.Switches.Dungeon = Toggle(Dungeon, "Auto Dungeon: Starless Well (enter, clear, loot, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
+			Suite:Activate("Dungeon", Value)
+		end)
+		Button(Dungeon, "Save door spot here (stand at the Starless Well door)", function()
+			Suite:SaveDgDoor()
+		end, "Save")
+		Note(Dungeon, "Auto Dungeon walks to the Starless Well door, presses Enter, then on each floor kills the mobs, takes keys, opens chests, pulls levers, turns the mirrors until they are solved, lights the sockets with your lantern, and goes down the stairs. After the boss it presses KEEP LOOTING, opens the boss chest and looks for the exit door, then starts again.", 110)
+		Note(Dungeon, "It was built from one recorded run, so it may get stuck somewhere. Turn on the Debug log on the Home tab before you start: every step is logged as dungeon: ... Send me the last lines and the status text if it stops.", 74)
 		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
 			Suite:Activate("Raid", Value)
 		end)
