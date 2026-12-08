@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-08.38",
+	Version = "2026-12-08.39",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -748,7 +748,20 @@ function Suite.LoadNative(Self)
 		if not Self.Dead and Self.Flags.AutoAim then
 			local Root = Self.Root
 			if Root and Root.Parent then
-				local Record = Self:FindAnyEnemy(Root.Position, Self.AutoAimRange, false)
+				-- Dungeon, raid and Boss Rush enemies are not in the game's normal enemy list, so accept any enemy
+				-- model here, and scan the world for them when none is tracked yet.
+				local Range = Self.AutoAimRange
+				if Player:GetAttribute("Dungeon") ~= nil then
+					Range = math.max(Range, 250)
+				end
+				local Loose = Self.LooseEnemies
+				Self.LooseEnemies = true
+				local Record = Self:FindAnyEnemy(Root.Position, Range, false)
+				if not Record then
+					Self:ScanOutsideEnemies()
+					Record = Self:FindAnyEnemy(Root.Position, Range, false)
+				end
+				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
 				end
@@ -5641,7 +5654,7 @@ do
 		Controls.Chests = Toggle(Combat, "Auto open chests nearby", Suite.Flags.Chests, function(Value)
 			Suite:Set("Chests", Value)
 		end)
-		Controls.AutoAim = Toggle(Combat, "Auto aim (your own skills and attacks aim at the nearest mob)", Suite.Flags.AutoAim, function(Value)
+		Controls.AutoAim = Toggle(Combat, "Auto aim (your own skills and attacks aim at the nearest mob or boss, also in dungeons)", Suite.Flags.AutoAim, function(Value)
 			Suite:Set("AutoAim", Value)
 		end)
 		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
