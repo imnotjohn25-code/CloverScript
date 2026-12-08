@@ -39,8 +39,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-07.36",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true},
+	Version = "2026-12-08.38",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -89,6 +89,7 @@ local Suite = {
 	OverlayEnabled = true,
 	Depth = 5,
 	RaidDepth = 0,
+	AutoAimRange = 80,
 	Native = {},
 	Connections = {},
 	Enemies = {},
@@ -604,7 +605,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -743,6 +744,15 @@ function Suite.LoadNative(Self)
 		end
 		if not Self.Dead and Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
 			return Self.SkillAim
+		end
+		if not Self.Dead and Self.Flags.AutoAim then
+			local Root = Self.Root
+			if Root and Root.Parent then
+				local Record = Self:FindAnyEnemy(Root.Position, Self.AutoAimRange, false)
+				if Record and Record.Root and Record.Root.Parent then
+					return Record.Root.Position + Vector3.new(0, 0.6, 0)
+				end
+			end
 		end
 		return Self.OriginalAim(...)
 	end
@@ -1344,7 +1354,7 @@ end
 -- and does not wait for cooldowns (the game ignores a skill that is not ready).
 -- Returns true if a skill was pressed this tick.
 function Suite.UseSkills(Self, Record, Root, Profile)
-	if not Self.Flags.Skills or not Record then
+	if Self.UnionRunning or not Self.Flags.Skills or not Record then
 		return false
 	end
 	local Now = os.clock()
@@ -4373,6 +4383,136 @@ function Suite.BossWatch(Self, Record)
 	Self:RequestStream(Record.Root.Position)
 end
 
+-- Auto Devil Union ---------------------------------------------------------------
+-- The game: choose the Devil slot (the hotbar face), then use Z/X/C/V, each one is a union. A transformation sets the
+-- player attribute DevilForm until it ends. When it has ended and the cooldown is over, transform again.
+local UnionKeys = {"Z", "X", "C", "V"}
+
+local function UnionKeyData(Name)
+	for Index, Skill in SkillKeys do
+		if Skill.Name == Name then
+			return Skill
+		end
+	end
+end
+
+function Suite.UnionPress(Self, Key)
+	local Mode = Self:InputMode()
+	if Mode ~= "Keyboard" then
+		local Gui = Player:FindFirstChildOfClass("PlayerGui")
+		local Holder = Gui and Gui:FindFirstChild("TouchControls")
+		local Button = Holder and Holder:FindFirstChild("Move" .. Key)
+		if Button and Button:IsA("GuiButton") and EffectivelyVisible(Button) then
+			local Label = ButtonLabel(Button)
+			if Label == "" or Label == "—" or Label == "-" then
+				return false, "empty slot"
+			end
+			if not FireButton(Button) then
+				local X, Y = RawCenter(Button)
+				TapRaw(X, Y)
+			end
+			return true, Label
+		end
+	end
+	local Skill = UnionKeyData(Key)
+	if not Skill then
+		return false, "no key"
+	end
+	task.spawn(SendKey, true, Skill)
+	task.delay(0.05, SendKey, false, Skill)
+	return true, Key
+end
+
+function Suite.UnionStep(Self, Root, Humanoid)
+	if not Self.Flags.Union or Self.UnionRunning or Self.Dead then
+		return
+	end
+	if Player:GetAttribute("DevilForm") ~= nil then
+		Self.UnionWasActive = true
+		return
+	end
+	if not Root or not Humanoid or Humanoid.Health <= 0 or not Self.Native.State.profile then
+		return
+	end
+	if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Player.Character:GetAttribute("Possessed") == true or Player:GetAttribute("Travelling") ~= nil then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.UnionNext or 0) or Self.Native.Combat.busy() or Now < (Self.SettleUntil or 0) then
+		return
+	end
+	if Self.UnionWasActive then
+		Self.UnionWasActive = false
+		Self:DebugLog("union: the transformation ended")
+	end
+	-- The game keeps a ready time in UnionReadyAt. Use it only when it looks like a real time just ahead of now.
+	local Ready = Player:GetAttribute("UnionReadyAt")
+	if type(Ready) == "number" then
+		local Remaining = Ready - workspace:GetServerTimeNow()
+		if Remaining > 0.5 and Remaining < 1500 and Now >= (Self.UnionForceAt or 0) then
+			Self.UnionNext = Now + math.min(Remaining + 0.5, 30)
+			Self.UnionForceAt = Now + 90
+			Self.UnionCooldown = Remaining
+			return
+		end
+	end
+	Self.UnionForceAt = nil
+	Self.UnionCooldown = nil
+	Self.UnionRunning = true
+	task.spawn(function()
+		local Success = false
+		local Previous = Self.Native.State.slot
+		local Ok, Why = pcall(function()
+			Self:DebugLog("union: trying to transform, UnionReadyAt=" .. tostring(Player:GetAttribute("UnionReadyAt")))
+			local Start = Self.UnionIndex or 1
+			for Step = 0, #UnionKeys - 1 do
+				if Self.Dead or not Self.Flags.Union then
+					return
+				end
+				local Key = UnionKeys[(Start - 1 + Step) % #UnionKeys + 1]
+				Self.Native.Combat.selectSlot("Devil")
+				local Until = os.clock() + 1.5
+				while os.clock() < Until and Self.Native.State.slot ~= "Devil" do
+					task.wait(0.1)
+				end
+				if Self.Native.State.slot ~= "Devil" then
+					Self:DebugLog("union: could not select the Devil slot")
+					return
+				end
+				task.wait(0.4)
+				local Pressed, Label = Self:UnionPress(Key)
+				Self:DebugLog("union: pressed " .. Key .. " (" .. tostring(Label) .. ") ok=" .. tostring(Pressed))
+				if Pressed then
+					Until = os.clock() + 1.6
+					while os.clock() < Until and Player:GetAttribute("DevilForm") == nil do
+						task.wait(0.1)
+					end
+					if Player:GetAttribute("DevilForm") ~= nil then
+						Success = true
+						Self.UnionIndex = (Start - 1 + Step + 1) % #UnionKeys + 1
+						Self.UnionCount = (Self.UnionCount or 0) + 1
+						Self:DebugLog("union: transformed into " .. tostring(Player:GetAttribute("DevilForm")) .. " until " .. tostring(Player:GetAttribute("DevilUntil")))
+						Self:Notify("Devil Union", "Transformed into " .. tostring(Player:GetAttribute("DevilForm")) .. " (#" .. Self.UnionCount .. ")", 4, "success")
+						return
+					end
+				end
+				task.wait(0.3)
+			end
+		end)
+		if not Ok then
+			Self:DebugLog("union: error " .. tostring(Why))
+		end
+		if not Success then
+			Self.UnionNext = os.clock() + 15
+			if Previous and Previous ~= "Devil" and Self.Native.State.slot == "Devil" then
+				pcall(Self.Native.Combat.selectSlot, Previous)
+			end
+		end
+		Self.NextEquip = os.clock() + 0.5
+		Self.UnionRunning = false
+	end)
+end
+
 function Suite.Tick(Self)
 	if Self.Dead then
 		return
@@ -4404,6 +4544,11 @@ function Suite.Tick(Self)
 	Self.Root = Root
 	Self.Humanoid = Humanoid
 	local Profile = Self.Native.State.profile
+	Self:UnionStep(Root, Humanoid)
+	if Self.UnionRunning then
+		Self.Status = "Devil Union: transforming"
+		return
+	end
 	if not Self.Flags.Farm and not Self.Flags.Aura and not Self.Flags.Chests then
 		Self.Status = "Automation off"
 		Self.CombatStatus = "Aura off"
@@ -5465,6 +5610,10 @@ do
 		Controls.Skills = Toggle(Combat, "Auto skills (spam Z X C V G F)", Suite.Flags.Skills, function(Value)
 			Suite:Set("Skills", Value)
 		end)
+		Controls.Union = Toggle(Combat, "Auto Devil Union (transform again when ready)", Suite.Flags.Union, function(Value)
+			Suite:Set("Union", Value)
+			Suite.UnionNext = 0
+		end)
 		Controls.SmartSwitch = Toggle(Combat, "Smart weapon switching", Suite.Flags.SmartSwitch, function(Value)
 			Suite:Set("SmartSwitch", Value)
 			Suite.NextEquip = 0
@@ -5492,6 +5641,12 @@ do
 		Controls.Chests = Toggle(Combat, "Auto open chests nearby", Suite.Flags.Chests, function(Value)
 			Suite:Set("Chests", Value)
 		end)
+		Controls.AutoAim = Toggle(Combat, "Auto aim (your own skills and attacks aim at the nearest mob)", Suite.Flags.AutoAim, function(Value)
+			Suite:Set("AutoAim", Value)
+		end)
+		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
+			Suite.AutoAimRange = Value
+		end)
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
@@ -5515,6 +5670,7 @@ do
 			Suite.TravelSpeed = Value
 		end)
 		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Debug tools are on the Home tab.", 110)
+		Note(Combat, "Auto Devil Union: works on its own, farm does not have to be on. When no union is active and your cooldown is over it selects the Devil slot, uses Z, X, C or V (your unlocked unions, one after another) and switches back. If the cooldown is not over it tries again every 15 seconds. Turn on the Debug log to see each step.", 98)
 		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching still cycles Grimoire, Melee and Sword using the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
 
 		-- Auto Farm (mobs and world bosses you pick)
