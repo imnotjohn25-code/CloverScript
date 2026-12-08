@@ -39,7 +39,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-09.41",
+	Version = "2026-12-09.42",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4406,7 +4406,7 @@ Suite.DgWaypoints = {
 	[2] = {Vector3.new(-40000, 1140, 39884), Vector3.new(-40150, 1156, 40010), Vector3.new(-39960, 1140, 40044), Vector3.new(-39855, 1140, 39962)},
 	[3] = {Vector3.new(-40024, 1080, 40100), Vector3.new(-39940, 1080, 40100), Vector3.new(-40000, 1078, 40010)}
 }
-local DgSkipWords = {"talk", "hint", "shop", "trade", "bye"}
+local DgSkipWords = {"talk", "hint", "shop", "trade", "bye", "reset", "restart", "abandon", "give up"}
 local DgLeaveWords = {"leave", "exit", "surface", "return", "outside"}
 
 function Suite.HookDungeon(Self)
@@ -4427,6 +4427,23 @@ function Suite.HookDungeon(Self)
 		local Now = os.clock()
 		if Kind == "state" and type(A) == "table" then
 			Self.DgState = A
+			if type(A.goal) == "string" and A.goal ~= Self.DgGoalText then
+				Self.DgGoalText = A.goal
+				Self:DebugLog("dungeon goal: " .. A.goal)
+			end
+			if type(A.aim) == "string" and A.aim ~= Self.DgAimText then
+				Self.DgAimText = A.aim
+				Self:DebugLog("dungeon aim: " .. A.aim)
+			end
+			if type(A.tool) == "table" then
+				local Seen = tostring(A.tool.id) .. "/" .. tostring(A.tool.target)
+				if Seen ~= Self.DgToolText then
+					Self.DgToolText = Seen
+					Self:DebugLog("dungeon tool: " .. Seen)
+				end
+			end
+		elseif Kind == "read" then
+			Self:DebugLog("dungeon read: " .. tostring(A) .. " | " .. tostring(B))
 		elseif Kind == "open" and type(A) == "table" then
 			Self.DgResultAt = nil
 			if typeof(A.back) == "Vector3" and typeof(Self.DgDoorSpot) ~= "Vector3" then
@@ -4500,9 +4517,10 @@ function Suite.DgChoose(Self, Root, Mode, MaxFlat)
 				if math.abs(Delta.Y) < 25 and Flat < (MaxFlat or 450) then
 					local Stairs = string.find(Action, "go down", 1, true) or string.find(Action, "go up", 1, true)
 					local Leave = Self:HasWord(Action .. " " .. string.lower(Prompt.ObjectText), DgLeaveWords)
+					local Reset = string.find(string.lower(Prompt.ObjectText), "reset", 1, true) ~= nil
 					local Fits = false
 					if Mode == "work" then
-						Fits = not Stairs and not Leave
+						Fits = not Stairs and not Leave and not Reset
 					elseif Mode == "down" then
 						Fits = string.find(Action, "go down", 1, true) ~= nil
 					elseif Mode == "leave" then
@@ -4753,7 +4771,21 @@ function Suite.DgDescribe(Self, Root)
 			Count += 1
 		end
 	end
-	Self:DebugLog(string.format("dungeon: at %.0f,%.0f,%.0f | enemies tracked %d | prompts near: %s", Root.Position.X, Root.Position.Y, Root.Position.Z, Count, table.concat(Parts, "; ", 1, math.min(#Parts, 12))))
+	local Near = {}
+	for Index, Object in workspace:GetDescendants() do
+		if Object:IsA("Humanoid") and Object.Parent and Object.Parent:IsA("Model") and not Players:GetPlayerFromCharacter(Object.Parent) then
+			local Model = Object.Parent
+			local Part = Model:FindFirstChild("HumanoidRootPart") or Model.PrimaryPart
+			if Part and (Part.Position - Root.Position).Magnitude < 160 then
+				table.insert(Near, string.format("%s[id=%s,hp=%.0f,in=%s]@%.0f", Model.Name, tostring(Model:GetAttribute("EnemyId")), Object.Health, tostring(Model.Parent and Model.Parent.Name), (Part.Position - Root.Position).Magnitude))
+				if #Near >= 6 then
+					break
+				end
+			end
+		end
+	end
+	Self:DebugLog("dungeon: humanoids near: " .. (#Near > 0 and table.concat(Near, "; ") or "none"))
+	Self:DebugLog(string.format("dungeon: at %.0f,%.0f,%.0f | enemies tracked %d | prompts near: %s", Root.Position.X, Root.Position.Y, Root.Position.Z, Count, table.concat(Parts, "; ", 1, math.min(#Parts, 16))))
 end
 
 function Suite.DungeonEnter(Self, Root)
@@ -4842,6 +4874,10 @@ function Suite.DungeonReset(Self)
 	Self.DgPromptCache = nil
 	Self.DgBlockStairsUntil = 0
 	Self.DgWardAt = nil
+	Self.DgSpotBlock = {}
+	Self.DgGoalText = nil
+	Self.DgAimText = nil
+	Self.DgToolText = nil
 end
 
 function Suite.DungeonTick(Self, Profile, AttackProfile)
@@ -4904,10 +4940,11 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 			Wp.Index = 1
 			Wp.Passes = 0
 			Wp.PassActions = Self.DgActions
-			Self.DgBlockStairsUntil = Now + 45
+			Self.DgBlockStairsUntil = Now + 90
 			Self:DebugLog("dungeon: the stairs are still closed, looking for what opens them")
 		elseif Self.DgLastGoal == "spot" then
-			Self:DebugLog("dungeon: a ward blocks spot " .. tostring(Wp.Index) .. ", skipping it")
+			Self:DebugLog("dungeon: a ward blocks spot " .. tostring(Wp.Index) .. ", skipping it for 3 minutes")
+			Self.DgSpotBlock[Storey * 100 + Wp.Index] = Now + 180
 			Wp.Index += 1
 		end
 	end
@@ -4954,6 +4991,10 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	local List = Suite.DgWaypoints[Storey]
 	if List and not Wp.Done then
 		local Spot = List[Wp.Index]
+		if Spot and Now < (Self.DgSpotBlock[Storey * 100 + Wp.Index] or 0) then
+			Wp.Index += 1
+			return nil
+		end
 		if Spot then
 			if (Spot - Root.Position).Magnitude > 12 then
 				Self.DgLastGoal = "spot"
