@@ -31,6 +31,7 @@ local Preferences = Previous and {
 	RaidCircleSpot = Previous.RaidCircleSpot,
 	RushDoorSpot = Previous.RushDoorSpot,
 	RaidDepth = Previous.RaidDepth,
+	LauncherPos = Previous.LauncherPos,
 	SkillInput = Previous.SkillInput,
 	StarwellDelay = Previous.StarwellDelay,
 	SkillButtons = type(Previous.SkillButtons) == "table" and Previous.SkillButtons or nil
@@ -39,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-09.44",
+	Version = "2026-12-10.46",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1263,7 +1264,7 @@ function Suite.LearnTap(Self, Input)
 		return
 	end
 	local Position = Input.Position
-	for Index, Ours in {Self.Launcher, Self.FarmButton} do
+	for Index, Ours in {Self.Launcher} do
 		if Ours and Ours.Parent and Ours.Visible then
 			local Start, Size = Ours.AbsolutePosition, Ours.AbsoluteSize
 			if Position.X >= Start.X and Position.X <= Start.X + Size.X and Position.Y >= Start.Y and Position.Y <= Start.Y + Size.Y then
@@ -3336,12 +3337,6 @@ function Suite.UpdateStatus(Self)
 			Self:DebugLog("status: " .. tostring(Self.Status))
 		end
 	end
-	local Button = Self.FarmButton
-	if Button and Button.Parent then
-		local On = Self.Flags.Farm
-		Button.Text = On and "FARM: ON" or "FARM: OFF"
-		Button.BackgroundColor3 = On and Color3.fromRGB(45, 140, 65) or Color3.fromRGB(150, 45, 45)
-	end
 	local Label = Self.StatusLabel
 	if not Label or not Label.Parent then
 		return
@@ -3868,6 +3863,42 @@ function Suite.RaidFight(Self, AttackProfile)
 	Self.Motion.Profile = AttackProfile
 	Self:MotionStep()
 	return Record
+end
+
+-- The floor list (BossRushHud "...Window") stays open after you climb. Close it once you are inside.
+function Suite.RushWindowStep(Self)
+	local Now = os.clock()
+	if Now < (Self.NextRushWindow or 0) then
+		return
+	end
+	Self.NextRushWindow = Now + 1
+	if Player:GetAttribute("Dungeon") ~= "BossRush" then
+		Self.RushWindowTries = 0
+		return
+	end
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	local Hud = Gui and Gui:FindFirstChild("BossRushHud")
+	if not Hud then
+		return
+	end
+	for Index, Window in Hud:GetChildren() do
+		if Window:IsA("GuiObject") and string.sub(Window.Name, -6) == "Window" and EffectivelyVisible(Window) then
+			Self.RushWindowTries = (Self.RushWindowTries or 0) + 1
+			local Close = Window:FindFirstChild("Close", true)
+			if Self.RushWindowTries > 3 then
+				Window.Visible = false
+				Self:DebugLog("rush: hid the floor list directly")
+			elseif Close and Close:IsA("GuiButton") then
+				if not FireButton(Close) then
+					local X, Y = RawCenter(Close)
+					TapRaw(X, Y)
+				end
+				Self:DebugLog("rush: closed the floor list")
+			else
+				Window.Visible = false
+			end
+		end
+	end
 end
 
 function Suite.HookRush(Self)
@@ -5314,6 +5345,7 @@ function Suite.Tick(Self)
 	Self.Humanoid = Humanoid
 	local Profile = Self.Native.State.profile
 	Self:UnionStep(Root, Humanoid)
+	Self:RushWindowStep()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -6737,32 +6769,54 @@ do
 		}, Gui)
 		Round(Launcher, 8)
 		New("UIStroke", {Color = Color3.fromRGB(60, 60, 66), Thickness = 1}, Launcher)
-		Hook(Launcher.Activated, function()
-			SetVisible(not Window.Visible)
+		-- Drag the CLOVER button anywhere; a tap without dragging shows or hides the menu.
+		local LauncherDrag, LauncherMoved, LauncherGrab, LauncherStart
+		local function PlaceLauncher(X, Y)
+			local Size = Gui.AbsoluteSize
+			X = math.clamp(X, 0, math.max(0, Size.X - Launcher.AbsoluteSize.X))
+			Y = math.clamp(Y, 0, math.max(0, Size.Y - Launcher.AbsoluteSize.Y))
+			Launcher.AnchorPoint = Vector2.new(0, 0)
+			Launcher.Position = UDim2.fromOffset(X, Y)
+			Suite.LauncherPos = Vector2.new(X, Y)
+		end
+		if Preferences and typeof(Preferences.LauncherPos) == "Vector2" then
+			PlaceLauncher(Preferences.LauncherPos.X, Preferences.LauncherPos.Y)
+		end
+		Hook(Launcher.InputBegan, function(Input)
+			if IsPress(Input) then
+				LauncherDrag = true
+				LauncherMoved = false
+				LauncherStart = Input.Position
+				LauncherGrab = Input.Position - Launcher.AbsolutePosition
+			end
 		end)
-		local FarmButton = New("TextButton", {
-			Name = "FarmSwitch",
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -12, 0, 52),
-			Size = UDim2.fromOffset(80, 34),
-			BackgroundColor3 = Color3.fromRGB(150, 45, 45),
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "FARM: OFF",
-			TextColor3 = Color3.new(1, 1, 1),
-			Font = Enum.Font.GothamBold,
-			TextSize = 12
-		}, Gui)
-		Round(FarmButton, 8)
-		Suite.FarmButton = FarmButton
+		Hook(UserInputService.InputChanged, function(Input)
+			if LauncherDrag and IsMove(Input) then
+				if not LauncherMoved and (Input.Position - LauncherStart).Magnitude > 6 then
+					LauncherMoved = true
+				end
+				if LauncherMoved then
+					local Origin = Gui.AbsolutePosition
+					PlaceLauncher(Input.Position.X - Origin.X - LauncherGrab.X, Input.Position.Y - Origin.Y - LauncherGrab.Y)
+				end
+			end
+		end)
+		Hook(UserInputService.InputEnded, function(Input)
+			if LauncherDrag and IsPress(Input) then
+				LauncherDrag = false
+				if not LauncherMoved then
+					SetVisible(not Window.Visible)
+				end
+			end
+		end)
+		Hook(Window:GetPropertyChangedSignal("Visible"), function()
+			Launcher.BackgroundColor3 = Window.Visible and Theme.Bar or Color3.fromRGB(70, 70, 78)
+		end)
 		Suite.Launcher = Launcher
-		Hook(FarmButton.Activated, function()
-			Suite:Activate(Suite.Mode, not Suite.Flags.Farm)
-		end)
 		local StatusLabel = New("TextLabel", {
 			Name = "StatusLabel",
 			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -12, 0, 92),
+			Position = UDim2.new(1, -12, 0, 52),
 			Size = UDim2.fromOffset(300, 100),
 			BackgroundColor3 = Color3.new(0, 0, 0),
 			BackgroundTransparency = 0.35,
