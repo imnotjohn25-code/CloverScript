@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.60",
+	Version = "2026-12-10.61",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -539,6 +539,14 @@ function Suite.MotionStep(Self)
 		else
 			Place = Here + Gap.Unit * math.min(Step, Gap.Magnitude)
 		end
+		-- Face the way we are flying (keep the last heading while climbing straight up).
+		local Heading = Vector3.new(Place.X - Here.X, 0, Place.Z - Here.Z)
+		if Heading.Magnitude > 0.01 then
+			Motion.GlideFace = Heading.Unit
+		elseif not Motion.GlideFace then
+			local Toward = Vector3.new(Gap.X, 0, Gap.Z)
+			Motion.GlideFace = Toward.Magnitude > 0.01 and Toward.Unit or Vector3.new(0, 0, -1)
+		end
 		Motion.Gliding = true
 	else
 		Motion.LastGlide = nil
@@ -550,7 +558,12 @@ function Suite.MotionStep(Self)
 			Self:DebugLog("glide end: arrived")
 		end
 	end
-	Motion.Root.CFrame = CFrame.new(Place) * Motion.Upright
+	if Motion.Gliding and Motion.GlideFace then
+		Motion.Root.CFrame = CFrame.lookAt(Place, Place + Motion.GlideFace)
+	else
+		Motion.GlideFace = nil
+		Motion.Root.CFrame = CFrame.new(Place) * Motion.Upright
+	end
 end
 
 function Suite.EnsureMotion(Self)
