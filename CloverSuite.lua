@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.64",
+	Version = "2026-12-10.65",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -519,9 +519,13 @@ function Suite.MotionStep(Self)
 				Self.PrevSlot = Held
 			end
 			pcall(Self.Native.Combat.selectSlot, "Broom")
+			Motion.BroomReadyAt = Now + 1
 		end
 		local Here = Motion.Root.Position
 		local Step = Self.TravelSpeed * Dt
+		if Motion.BroomReadyAt and Now < Motion.BroomReadyAt then
+			Step = 0 -- wait one second after equipping the broom before flying off
+		end
 		if Self.FlyHeight > 0 then
 			-- Climb straight up to a cruise height, fly level over the walls, then drop onto the target.
 			if not Motion.Gliding or not Motion.CruiseY then
@@ -5731,7 +5735,14 @@ function Suite.Tick(Self)
 				return
 			end
 		else
+			if Self.LandSince then
+				Self.AttackAfter = os.clock() + 1 -- one second after landing before attacking
+			end
 			Self.LandSince = nil
+			if os.clock() < (Self.AttackAfter or 0) then
+				Self.Status = "Landed, getting ready to attack"
+				return
+			end
 		end
 	end
 	if not Self.Motion and (Humanoid.PlatformStand or Humanoid.Sit) then
