@@ -40,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.48",
+	Version = "2026-12-10.49",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1336,24 +1336,25 @@ function Suite.ReadySkills(Self, Slot)
 	return Count
 end
 
--- Cycles Grimoire -> Melee -> Sword when every skill of the current weapon is on cooldown.
+-- Stays on the current weapon until it has no skill ready (no skills at all, or all on cooldown).
+-- Then it switches to the first weapon with a ready skill, in priority order Grimoire, Sword, Melee.
 function Suite.SmartSlot(Self, Profile, Current)
-	local Order = {"Grimoire", "Melee", "Sword"}
+	local Order = {"Grimoire", "Sword", "Melee"}
 	local Choice = Self.SmartChoice
 	if not Choice or not Self:SlotAvailable(Profile, Choice) then
-		Choice = Self:SlotAvailable(Profile, Current) and Current or "Melee"
+		Choice = nil
+		for Index, Slot in Order do
+			if Self:SlotAvailable(Profile, Slot) then
+				Choice = Slot
+				break
+			end
+		end
+		Choice = Choice or "Melee"
 	end
 	local Now = os.clock()
 	if Self.Flags.Skills and Now >= Self.NextSmartSwitch and Current == Choice and not Self.Native.Combat.busy() and Self:ReadySkills(Choice) == 0 then
-		local Start = 1
 		for Index, Slot in Order do
-			if Slot == Choice then
-				Start = Index
-			end
-		end
-		for Step = 1, #Order - 1 do
-			local Slot = Order[(Start - 1 + Step) % #Order + 1]
-			if Self:SlotAvailable(Profile, Slot) and Self:ReadySkills(Slot) > 0 then
+			if Slot ~= Choice and Self:SlotAvailable(Profile, Slot) and Self:ReadySkills(Slot) > 0 then
 				Choice = Slot
 				Self.NextSmartSwitch = Now + 1.5
 				break
@@ -6476,7 +6477,7 @@ do
 		end)
 		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Debug tools are on the Home tab.", 110)
 		Note(Combat, "Auto Devil Union: works on its own, farm does not have to be on. When no union is active and your cooldown is over it selects the Devil slot, uses Z, X, C or V (your unlocked unions, one after another) and switches back. If the cooldown is not over it tries again every 15 seconds. Turn on the Debug log to see each step.", 98)
-		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching still cycles Grimoire, Melee and Sword using the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
+		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching holds one weapon and only switches when it has no skill ready, trying Grimoire first, then Sword, then Melee. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
 
 		-- Auto Farm (mobs and world bosses you pick)
 		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
