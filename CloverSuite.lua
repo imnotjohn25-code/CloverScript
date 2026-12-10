@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.53",
+	Version = "2026-12-10.54",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3986,6 +3986,11 @@ function Suite.HookRush(Self)
 			Self.ShopDataAt = os.clock()
 			Self.ShopDirty = true
 			Self.ShopFails = 0
+			Self:DebugLog("shop msg: " .. #A.items .. " items")
+			local Ok, Why = pcall(Self.ShopPublish, Self)
+			if not Ok then
+				Self:DebugLog("shop list error: " .. tostring(Why))
+			end
 		end
 	end))
 end
@@ -6723,9 +6728,21 @@ do
 		end})
 		Button(Rush, "Load shop list (stand near Brannoc)", function()
 			Suite:HookRush()
+			local Before = Suite.ShopDataAt
 			if not Suite:ShopRequest() then
 				Suite:Notify("Shop", "Could not reach the shop remote.", 5, "warn")
+				return
 			end
+			task.delay(3, function()
+				if Suite.Dead then
+					return
+				end
+				if Suite.ShopDataAt ~= Before then
+					Suite:Notify("Shop", "Shop list loaded.", 4, "success")
+				else
+					Suite:Notify("Shop", "Brannoc did not answer. Walk up to him, talk to him, press shop once, then the list fills by itself.", 8, "warn")
+				end
+			end)
 		end, "Load")
 		Note(Rush, "Auto buy keeps buying the ticked items with your Gauntlet Crests until the shop stops selling them (daily limit), then retries after 10 minutes. It only buys while you are outside the dungeon and works best near Brannoc.", 74)
 		Button(Rush, "Refresh boss list", function()
