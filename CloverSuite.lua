@@ -40,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.50",
+	Version = "2026-12-10.51",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1017,6 +1017,9 @@ end
 
 -- Auto skills / smart weapon switching -------------------------------------
 function Suite.SlotAvailable(Self, Profile, Slot)
+	if Self.SmartBad and os.clock() < (Self.SmartBad[Slot] or 0) then
+		return false
+	end
 	if Slot == "Sword" then
 		return (Profile.equipped and Profile.equipped.sword) and true or false
 	elseif Slot == "Grimoire" then
@@ -1365,6 +1368,20 @@ function Suite.SmartSlot(Self, Profile, Current)
 		Self.SmartSince = Now
 	end
 	Self.SmartLeft = Self.SmartLeft or {}
+	-- If the game never gives us the chosen weapon, stop waiting for it so attacks are not blocked.
+	if Current ~= Choice then
+		Self.SmartMismatch = Self.SmartMismatch or Now
+		if Now - Self.SmartMismatch > 3 then
+			Self.SmartBad = Self.SmartBad or {}
+			Self.SmartBad[Choice] = Now + 60
+			Self:DebugLog("smart switch: could not equip " .. tostring(Choice) .. ", skipping it for 60s")
+			Self.SmartMismatch = nil
+			Choice = (type(Current) == "string" and Self:SlotAvailable(Profile, Current)) and Current or "Melee"
+			Self.SmartSince = Now
+		end
+	else
+		Self.SmartMismatch = nil
+	end
 	if Self.Flags.Skills and Now >= Self.NextSmartSwitch and Current == Choice and not Self.Native.Combat.busy() then
 		local Spent = Now - (Self.SmartSince or Now) >= (Self.SpamTime or 4)
 		if Spent or not Self:HasSkills(Choice) then
