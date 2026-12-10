@@ -15,6 +15,7 @@ local Preferences = Previous and {
 	SelectedMobs = type(Previous.SelectedMobs) == "table" and table.clone(Previous.SelectedMobs) or nil,
 	SelectedBosses = type(Previous.SelectedBosses) == "table" and table.clone(Previous.SelectedBosses) or nil,
 	SelectedRush = type(Previous.SelectedRush) == "table" and table.clone(Previous.SelectedRush) or nil,
+	SelectedShop = type(Previous.SelectedShop) == "table" and table.clone(Previous.SelectedShop) or nil,
 	Visible = Previous.WindowVisible,
 	Overlay = Previous.OverlayEnabled,
 	Depth = Previous.Depth or Previous.Height,
@@ -40,13 +41,15 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.52",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
+	Version = "2026-12-10.53",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
 	SelectedBosses = {},
 	SelectedRush = {},
+	SelectedShop = {},
+	ShopBlocked = {},
 	WorldCache = {},
 	NextRushScan = 0,
 	EnemyInfo = {},
@@ -608,7 +611,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -3978,8 +3981,121 @@ function Suite.HookRush(Self)
 			Self.RushMenu = A
 			Self.RushMenuAt = os.clock()
 			Self:DebugLog("rush msg: menu")
+		elseif Kind == "shop" and type(A) == "table" and type(A.items) == "table" then
+			Self.ShopData = A
+			Self.ShopDataAt = os.clock()
+			Self.ShopDirty = true
+			Self.ShopFails = 0
 		end
 	end))
+end
+
+-- Brannoc's Trophy Hall shop (Townsfolk id SpireQuartermaster, paid with Gauntlet Crests).
+-- The game answers Townsfolk "shop" with BossRush "shop" {items = {{id, name, cost, bought, locked, owned, shelf}}},
+-- and a purchase is BossRush:FireServer("buy", id), answered by a fresh "shop" message.
+function Suite.ShopRequest(Self)
+	Self:HookRush()
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Townsfolk = Self.TownsfolkRemote or (Remotes and Remotes:FindFirstChild("Townsfolk"))
+	if not Townsfolk then
+		return false
+	end
+	Self.ShopAskedAt = os.clock()
+	pcall(Townsfolk.FireServer, Townsfolk, "shop", "SpireQuartermaster")
+	return true
+end
+
+function Suite.ShopPublish(Self)
+	Self.ShopDirty = false
+	local List = {}
+	local Data = Self.ShopData
+	if Data and Self.Controls.ShopList then
+		for Index, Item in Data.items do
+			if type(Item) == "table" and type(Item.id) == "string" then
+				table.insert(List, {Id = Item.id, Label = tostring(Item.name or Item.id) .. " - " .. tostring(Item.cost or "?") .. " crests", Group = tostring(Item.shelf or "Shop")})
+			end
+		end
+		Self.Controls.ShopList:SetItems(List)
+	end
+end
+
+function Suite.ShopItem(Self, Id)
+	local Data = Self.ShopData
+	if Data then
+		for Index, Item in Data.items do
+			if type(Item) == "table" and Item.id == Id then
+				return Item
+			end
+		end
+	end
+	return nil
+end
+
+function Suite.ShopStep(Self)
+	if Self.ShopDirty then
+		Self:ShopPublish()
+	end
+	if Self.Dead or not Self.Flags.Shop then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.ShopNext or 0) then
+		return
+	end
+	if Player:GetAttribute("Dungeon") ~= nil then
+		Self.ShopNext = Now + 5
+		return
+	end
+	if next(Self.SelectedShop) == nil then
+		Self.ShopNext = Now + 5
+		return
+	end
+	local Crests = tonumber(Player:GetAttribute("Crests")) or 0
+	local Pending = Self.ShopPending
+	if Pending then
+		if (Self.ShopDataAt or 0) <= Pending.At and Now - Pending.At < 2.5 then
+			return
+		end
+		Self.ShopPending = nil
+		local Item = Self:ShopItem(Pending.Id)
+		local Worked = Crests < Pending.Crests or (Item and (tonumber(Item.bought) or 0) > Pending.Bought)
+		if Worked then
+			Self:DebugLog("shop: bought " .. tostring(Pending.Name) .. ", crests " .. tostring(Crests))
+			Self:Notify("Shop", "Bought " .. tostring(Pending.Name), 4, "success")
+		else
+			Self.ShopBlocked[Pending.Id] = Now + 600
+			Self:DebugLog("shop: " .. tostring(Pending.Name) .. " did not go through (daily limit, or you are too far from Brannoc), pausing it for 10 min")
+		end
+	end
+	if not Self.ShopData or Now - (Self.ShopDataAt or 0) > 90 then
+		Self.ShopFails = (Self.ShopFails or 0) + 1
+		if Self.ShopFails > 3 then
+			Self.ShopFails = 0
+			Self.ShopNext = Now + 60
+			Self:Notify("Shop", "Brannoc's shop did not answer. Stand near him and try again.", 6, "warn")
+			return
+		end
+		Self:ShopRequest()
+		Self.ShopNext = Now + 3
+		return
+	end
+	for Index, Item in Self.ShopData.items do
+		if type(Item) == "table" and Self.SelectedShop[Item.id] and Now >= (Self.ShopBlocked[Item.id] or 0) then
+			local Cost = tonumber(Item.cost) or math.huge
+			local Limit = tonumber(Item.limit or Item.max or Item.daily or Item.stock)
+			local Bought = tonumber(Item.bought) or 0
+			if Item.locked ~= true and Item.owned ~= true and Cost <= Crests and not (Limit and Bought >= Limit) then
+				local Remote = Self.RushRemote
+				if Remote then
+					Self.ShopPending = {Id = Item.id, Name = Item.name or Item.id, At = Now, Crests = Crests, Bought = Bought}
+					pcall(Remote.FireServer, Remote, "buy", Item.id)
+					Self.ShopNext = Now + 0.5
+					return
+				end
+			end
+		end
+	end
+	Self.ShopNext = Now + 20
 end
 
 function Suite.SaveDoorSpot(Self)
@@ -5404,6 +5520,7 @@ function Suite.Tick(Self)
 	local Profile = Self.Native.State.profile
 	Self:UnionStep(Root, Humanoid)
 	Self:RushWindowStep()
+	Self:ShopStep()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -6595,6 +6712,22 @@ do
 		Controls.RushList = Dropdown(Rush, "Dungeon bosses", {Multi = true, Set = Suite.SelectedRush, Placeholder = "Auto-detect dungeon bosses", EmptyText = function() return Suite.TargetsStatus or "No bosses known yet. Enter the dungeon, then press Refresh list." end, OnChange = function()
 			Suite.Target = nil
 		end})
+		Controls.Shop = Toggle(Rush, "Auto buy from Brannoc's shop (Gauntlet Crests)", Suite.Flags.Shop, function(Value)
+			Suite:Set("Shop", Value)
+			Suite.ShopNext = 0
+			Suite.ShopFails = 0
+		end)
+		Controls.ShopList = Dropdown(Rush, "Shop items to buy", {Multi = true, Set = Suite.SelectedShop, Placeholder = "Select items to buy", EmptyText = function() return "Press Load shop list, or open Brannoc's shop once." end, OnChange = function()
+			Suite.ShopBlocked = {}
+			Suite.ShopNext = 0
+		end})
+		Button(Rush, "Load shop list (stand near Brannoc)", function()
+			Suite:HookRush()
+			if not Suite:ShopRequest() then
+				Suite:Notify("Shop", "Could not reach the shop remote.", 5, "warn")
+			end
+		end, "Load")
+		Note(Rush, "Auto buy keeps buying the ticked items with your Gauntlet Crests until the shop stops selling them (daily limit), then retries after 10 minutes. It only buys while you are outside the dungeon and works best near Brannoc.", 74)
 		Button(Rush, "Refresh boss list", function()
 			Suite:RefreshNow()
 		end, "Refresh")
