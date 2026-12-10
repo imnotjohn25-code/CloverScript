@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.55",
+	Version = "2026-12-10.56",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4101,6 +4101,37 @@ function Suite.ShopStep(Self)
 					return
 				end
 			end
+		end
+	end
+	-- Nothing was bought: say why for each ticked item, at most once a minute.
+	if Now >= (Self.ShopSaidAt or 0) then
+		Self.ShopSaidAt = Now + 60
+		local Reasons, Count = {}, 0
+		for Id in Self.SelectedShop do
+			local Item = Self:ShopItem(Id)
+			local Why
+			if not Item then
+				Why = "not in the shop list"
+			elseif Item.owned == true then
+				Why = "already owned"
+			elseif Item.locked == true then
+				Why = "locked"
+			elseif Now < (Self.ShopBlocked[Id] or 0) then
+				Why = "limit reached or refused, retrying later"
+			elseif (tonumber(Item.cost) or 0) > Crests then
+				Why = "needs " .. tostring(Item.cost) .. " crests, you have " .. tostring(Crests)
+			else
+				Why = "waiting"
+			end
+			Count += 1
+			if Count <= 4 then
+				table.insert(Reasons, tostring(Item and Item.name or Id) .. ": " .. Why)
+			end
+		end
+		if Count > 0 then
+			local Text = "Nothing to buy. " .. table.concat(Reasons, "; ")
+			Self:DebugLog("shop: " .. Text)
+			Self:Notify("Shop", Text, 8, "info")
 		end
 	end
 	Self.ShopNext = Now + 20
