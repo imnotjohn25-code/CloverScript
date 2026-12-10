@@ -40,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.47",
+	Version = "2026-12-10.48",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5629,7 +5629,7 @@ do
 			Position = UDim2.fromOffset(16, 6),
 			Size = UDim2.new(1, -110, 0, 24),
 			BackgroundTransparency = 1,
-			Text = "Clover Hub | Clover Adventure",
+			Text = "Silent Hub | Clover Adventure",
 			TextColor3 = Theme.Text,
 			Font = Enum.Font.GothamBold,
 			TextSize = 17,
@@ -6338,8 +6338,9 @@ do
 			end)
 		end, "Claim")
 		Note(Home, "Auto Farm kills the mobs you select. Auto Quest follows the quest line. They are separate, and only one can run at a time.", 62)
-		Note(Home, "Right Shift, the CLOVER button or the - button hides this menu. The FARM button turns the current farm on and off.", 62)
+		Note(Home, "Right Shift, the SILENT button or the - button hides this menu.", 62)
 		-- Debug tools
+		Note(Home, "Silent Hub | Copyright (c) SilentEdge. All rights reserved.", 24)
 		Note(Home, "Debug tools: use these when something goes wrong, then paste the copied report in the chat.", 40)
 		Controls.BossDebug = Toggle(Home, "Debug log (record boss/farm events)", false, function(Value)
 			Suite.BossDebug = Value
@@ -6749,24 +6750,24 @@ do
 			Suite:ForgetKnownTargets()
 			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
 		end, "Forget")
-		Controls.LauncherX = Slider(Settings, "CLOVER button: left (0) to right (100)", 0, 100, 100, 1, function(Value)
+		Controls.LauncherX = Slider(Settings, "SILENT button: left (0) to right (100)", 0, 100, 100, 1, function(Value)
 			if Suite.MoveLauncher then
 				Suite:MoveLauncher(Value / 100, Suite.LauncherFractionY or 0)
 				Suite.LauncherFractionX = Value / 100
 			end
 		end)
-		Controls.LauncherY = Slider(Settings, "CLOVER button: top (0) to bottom (100)", 0, 100, 0, 1, function(Value)
+		Controls.LauncherY = Slider(Settings, "SILENT button: top (0) to bottom (100)", 0, 100, 0, 1, function(Value)
 			if Suite.MoveLauncher then
 				Suite.LauncherFractionY = Value / 100
 				Suite:MoveLauncher(Suite.LauncherFractionX or 1, Value / 100)
 			end
 		end)
-		Button(Settings, "Reset the CLOVER button position", function()
+		Button(Settings, "Reset the SILENT button position", function()
 			if Suite.ResetLauncher then
 				Suite:ResetLauncher()
 			end
 		end, "Reset")
-		Note(Settings, "You can also drag the CLOVER button itself. If dragging does not work on your device, use the two sliders above.", 40)
+		Note(Settings, "You can also drag the SILENT button itself. If dragging does not work on your device, use the two sliders above.", 40)
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
@@ -6780,7 +6781,7 @@ do
 			BackgroundColor3 = Theme.Bar,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
-			Text = "CLOVER",
+			Text = "SILENT",
 			TextColor3 = Theme.Text,
 			Font = Enum.Font.GothamBold,
 			TextSize = 13
