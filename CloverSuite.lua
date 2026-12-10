@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.57",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
+	Version = "2026-12-10.59",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -510,6 +510,11 @@ function Suite.MotionStep(Self)
 			Self:DebugLog(string.format("glide start: %.0f studs at %d studs/sec", Gap.Magnitude, Self.TravelSpeed))
 		end
 		Motion.LastGlide = Now
+		-- Ride the broom while gliding so it looks like flying (the weapon comes back when we arrive).
+		if Self.Flags.Broom and Self.NativeReady and Player:GetAttribute("Slot") ~= "Broom" and Now >= (Self.NextBroom or 0) then
+			Self.NextBroom = Now + 1.5
+			pcall(Self.Native.Combat.selectSlot, "Broom")
+		end
 		Place = Motion.Root.Position + Gap.Unit * math.min(Self.TravelSpeed * Dt, Gap.Magnitude)
 		Motion.Gliding = true
 	else
@@ -611,7 +616,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -891,6 +896,9 @@ end
 
 function Suite.EnsureWeapon(Self, Profile)
 	local Current = Self.Native.State.slot
+	if Self.Flags.Broom and Current == "Broom" and Self.Motion and Self.Motion.Gliding then
+		return true
+	end
 	local Desired = Self.Slot
 	if Self.Flags.SmartSwitch then
 		Desired = Self:SmartSlot(Profile, Current)
@@ -5636,7 +5644,9 @@ function Suite.Tick(Self)
 	end
 	if Self.Native.Flight.active() then
 		if Self.Flags.Farm then
-			Self.Native.Combat.land()
+			if not (Self.Flags.Broom and Self.Motion and Self.Motion.Gliding) then
+				Self.Native.Combat.land()
+			end
 		else
 			Self:StopFollowing()
 			Self.Status = "Automatic actions pause during your manual flight"
@@ -6621,15 +6631,26 @@ do
 				Suite:Notify("Debug", "Game systems are not ready yet.", 5, "warn")
 				return
 			end
-			for Index, Name in {"Combat", "State", "Kit"} do
+			for Index, Name in {"Flight", "Combat", "State", "Kit"} do
 				local Keys = {}
 				for Key, Value in Suite.Native[Name] do
 					table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
 				end
 				table.sort(Keys)
-				print("[Clover] " .. Name .. " = " .. table.concat(Keys, ", "))
+				local Line = Name .. " = " .. table.concat(Keys, ", ")
+				print("[Clover] " .. Line)
+				Suite:DebugLog("native " .. Line)
 			end
-			Suite:Notify("Debug", "Printed Combat, State and Kit members to the console (F9).", 6, "success")
+			-- Anything on the player that looks like a broom or flight setting.
+			local Found = {}
+			for Key, Value in Player:GetAttributes() do
+				local Text = string.lower(tostring(Key))
+				if string.find(Text, "broom", 1, true) or string.find(Text, "fly", 1, true) or string.find(Text, "flight", 1, true) or string.find(Text, "glide", 1, true) then
+					table.insert(Found, tostring(Key) .. "=" .. tostring(Value))
+				end
+			end
+			Suite:DebugLog("native player flight attributes: " .. (#Found > 0 and table.concat(Found, ", ") or "none"))
+			Suite:Notify("Debug", "Printed Flight, Combat, State and Kit members. Use Copy debug log to copy them.", 6, "success")
 		end, "Print")
 
 		-- Combat
@@ -6642,6 +6663,9 @@ do
 		Controls.Union = Toggle(Combat, "Auto Devil Union (transform again when ready)", Suite.Flags.Union, function(Value)
 			Suite:Set("Union", Value)
 			Suite.UnionNext = 0
+		end)
+		Controls.Broom = Toggle(Combat, "Fly on the broom while gliding between targets", Suite.Flags.Broom, function(Value)
+			Suite:Set("Broom", Value)
 		end)
 		Controls.SmartSwitch = Toggle(Combat, "Smart weapon switching", Suite.Flags.SmartSwitch, function(Value)
 			Suite:Set("SmartSwitch", Value)
