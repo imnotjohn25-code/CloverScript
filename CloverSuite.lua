@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.54",
+	Version = "2026-12-10.55",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3987,10 +3987,6 @@ function Suite.HookRush(Self)
 			Self.ShopDirty = true
 			Self.ShopFails = 0
 			Self:DebugLog("shop msg: " .. #A.items .. " items")
-			local Ok, Why = pcall(Self.ShopPublish, Self)
-			if not Ok then
-				Self:DebugLog("shop list error: " .. tostring(Why))
-			end
 		end
 	end))
 end
@@ -4038,7 +4034,14 @@ end
 
 function Suite.ShopStep(Self)
 	if Self.ShopDirty then
-		Self:ShopPublish()
+		Self.ShopDirty = false
+		local Ok, Why
+		WithIdentity(function()
+			Ok, Why = pcall(Self.ShopPublish, Self)
+		end)
+		if Ok == false then
+			Self:DebugLog("shop list error: " .. tostring(Why))
+		end
 	end
 	if Self.Dead or not Self.Flags.Shop then
 		return
