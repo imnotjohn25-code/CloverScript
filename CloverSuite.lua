@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.63",
+	Version = "2026-12-10.64",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -514,6 +514,10 @@ function Suite.MotionStep(Self)
 		-- Ride the broom while gliding so it looks like flying (the weapon comes back when we arrive).
 		if Self.Flags.Broom and Self.NativeReady and Player:GetAttribute("Slot") ~= "Broom" and Now >= (Self.NextBroom or 0) then
 			Self.NextBroom = Now + 1.5
+			local Held = Player:GetAttribute("Slot")
+			if type(Held) == "string" and Held ~= "Broom" and Held ~= "" then
+				Self.PrevSlot = Held
+			end
 			pcall(Self.Native.Combat.selectSlot, "Broom")
 		end
 		local Here = Motion.Root.Position
@@ -5707,7 +5711,11 @@ function Suite.Tick(Self)
 				if Now >= (Self.NextBroomOff or 0) then
 					Self.NextBroomOff = Now + 0.5
 					if OnBroom then
-						local Want = Self.SmartChoice
+						-- Take back the weapon we held before the broom.
+						local Want = Self.PrevSlot
+						if not Want or not Self:SlotAvailable(Profile, Want) then
+							Want = Self.SmartChoice
+						end
 						if not Want or not Self:SlotAvailable(Profile, Want) then
 							Want = Self.Slot
 						end
