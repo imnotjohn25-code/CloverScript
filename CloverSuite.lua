@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.59",
+	Version = "2026-12-10.60",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -68,6 +68,7 @@ local Suite = {
 	SkillIndex = 1,
 	WatchTimeout = 10,
 	TravelSpeed = 120,
+	FlyHeight = 80,
 	AfkMethod = "Auto",
 	RaidName = "Eclipse",
 	RaidRuns = 0,
@@ -515,10 +516,33 @@ function Suite.MotionStep(Self)
 			Self.NextBroom = Now + 1.5
 			pcall(Self.Native.Combat.selectSlot, "Broom")
 		end
-		Place = Motion.Root.Position + Gap.Unit * math.min(Self.TravelSpeed * Dt, Gap.Magnitude)
+		local Here = Motion.Root.Position
+		local Step = Self.TravelSpeed * Dt
+		if Self.FlyHeight > 0 then
+			-- Climb straight up to a cruise height, fly level over the walls, then drop onto the target.
+			if not Motion.Gliding or not Motion.CruiseY then
+				Motion.CruiseY = math.max(Here.Y, Place.Y) + Self.FlyHeight
+			end
+			local Across = Vector3.new(Place.X - Here.X, 0, Place.Z - Here.Z).Magnitude
+			local Goal
+			if Across > 20 then
+				if Here.Y < Motion.CruiseY - 2 then
+					Goal = Vector3.new(Here.X, Motion.CruiseY, Here.Z)
+				else
+					Goal = Vector3.new(Place.X, Motion.CruiseY, Place.Z)
+				end
+			else
+				Goal = Place
+			end
+			local Way = Goal - Here
+			Place = Here + (Way.Magnitude > 0.001 and Way.Unit * math.min(Step, Way.Magnitude) or Vector3.zero)
+		else
+			Place = Here + Gap.Unit * math.min(Step, Gap.Magnitude)
+		end
 		Motion.Gliding = true
 	else
 		Motion.LastGlide = nil
+		Motion.CruiseY = nil
 		if Motion.Gliding then
 			Motion.Gliding = false
 			Self.SettleUntil = os.clock() + 1
@@ -6735,6 +6759,9 @@ do
 		end)
 		Controls.SkillInterval = Slider(Combat, "Skill spam delay (sec)", 0.05, 1, Suite.SkillInterval, 0.05, function(Value)
 			Suite.SkillInterval = Value
+		end)
+		Controls.FlyHeight = Slider(Combat, "Glide flight height above the highest point (studs, 0 = straight line)", 0, 300, Suite.FlyHeight, 10, function(Value)
+			Suite.FlyHeight = Value
 		end)
 		Controls.TravelSpeed = Slider(Combat, "Travel speed between targets (studs/sec, 0 = instant)", 0, 400, Suite.TravelSpeed, 10, function(Value)
 			Suite.TravelSpeed = Value
