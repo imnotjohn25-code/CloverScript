@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.61",
+	Version = "2026-12-10.63",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -556,6 +556,12 @@ function Suite.MotionStep(Self)
 			Self.SettleUntil = os.clock() + 1
 			Self.NextScout = math.max(Self.NextScout or 0, os.clock() + Self.SwitchDelay)
 			Self:DebugLog("glide end: arrived")
+			-- Get off the broom right away: land and take the weapon back.
+			if Self.Flags.Broom and Self.NativeReady then
+				Self.NextEquip = 0
+				pcall(Self.Native.Combat.land)
+				Self:DebugLog("glide end: landing, slot " .. tostring(Player:GetAttribute("Slot")) .. ", flying " .. tostring(Player:GetAttribute("Flying")) .. ", height above boss " .. string.format("%.1f", Motion.Root.Position.Y - (Motion.Target and Motion.Target.Root.Position.Y or Motion.Root.Position.Y)))
+			end
 		end
 	end
 	if Motion.Gliding and Motion.GlideFace then
@@ -5688,6 +5694,36 @@ function Suite.Tick(Self)
 			Self:StopFollowing()
 			Self.Status = "Automatic actions pause during your manual flight"
 			return
+		end
+	end
+	-- Arrived: put the broom away and land before fighting, so bosses are not fought in mid air.
+	if Self.Flags.Farm and Self.Flags.Broom and not (Self.Motion and Self.Motion.Gliding) then
+		local OnBroom = Player:GetAttribute("Slot") == "Broom"
+		local Flying = Player:GetAttribute("Flying") == true
+		if OnBroom or Flying then
+			local Now = os.clock()
+			Self.LandSince = Self.LandSince or Now
+			if Now - Self.LandSince < 4 then
+				if Now >= (Self.NextBroomOff or 0) then
+					Self.NextBroomOff = Now + 0.5
+					if OnBroom then
+						local Want = Self.SmartChoice
+						if not Want or not Self:SlotAvailable(Profile, Want) then
+							Want = Self.Slot
+						end
+						if Want == "Auto" or not Self:SlotAvailable(Profile, Want) then
+							Want = (Profile.equipped and Profile.equipped.sword) and "Sword" or "Melee"
+						end
+						pcall(Self.Native.Combat.selectSlot, Want)
+					end
+					pcall(Self.Native.Combat.land)
+					Self:DebugLog("broom: putting it away and landing")
+				end
+				Self.Status = "Landing before the fight"
+				return
+			end
+		else
+			Self.LandSince = nil
 		end
 	end
 	if not Self.Motion and (Humanoid.PlatformStand or Humanoid.Sit) then
