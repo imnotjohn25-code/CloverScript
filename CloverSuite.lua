@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.66",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
+	Version = "2026-12-10.67",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -485,6 +485,21 @@ function Suite.MotionStep(Self)
 		end
 		Motion.LastCombatPosition = Target.Root.Position
 		Motion.Position = Target.Root.Position + Forward * Offset - Vector3.new(0, Depth, 0)
+		-- Big bosses have a high root, so standing "Depth" below it leaves you floating. Come down to the
+		-- ground as far as the weapon can still reach the boss.
+		if Self.Flags.GroundFight and not Profile.Projectile and (Self.Mode == "Mobs" or Self.Mode == "Bosses") then
+			local Now = os.clock()
+			if Now >= (Motion.GroundAt or 0) then
+				Motion.GroundAt = Now + 0.4
+				local Down = Self:Ground(Motion.Position)
+				Motion.GroundY = Down and Down.Y or nil
+			end
+			local GroundY = Motion.GroundY
+			if GroundY and Motion.Position.Y > GroundY + 1 then
+				local LowestReach = Target.Root.Position.Y - (4 * Profile.Reach - 1.5)
+				Motion.Position = Vector3.new(Motion.Position.X, math.max(GroundY, LowestReach), Motion.Position.Z)
+			end
+		end
 		Motion.Upright = CFrame.lookAt(Vector3.zero, -Forward)
 		if Profile.Projectile then
 			Motion.Aim = ProjectileAim(Motion.Position, Target.Root.Position + Vector3.new(0, 0.6, 0), Velocity, Profile)
@@ -667,7 +682,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -6763,6 +6778,9 @@ do
 		Controls.Union = Toggle(Combat, "Auto Devil Union (transform again when ready)", Suite.Flags.Union, function(Value)
 			Suite:Set("Union", Value)
 			Suite.UnionNext = 0
+		end)
+		Controls.GroundFight = Toggle(Combat, "Stand on the ground when fighting big bosses (instead of floating)", Suite.Flags.GroundFight, function(Value)
+			Suite:Set("GroundFight", Value)
 		end)
 		Controls.Broom = Toggle(Combat, "Fly on the broom while gliding between targets", Suite.Flags.Broom, function(Value)
 			Suite:Set("Broom", Value)
