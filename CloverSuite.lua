@@ -40,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.46",
+	Version = "2026-12-10.47",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6749,6 +6749,24 @@ do
 			Suite:ForgetKnownTargets()
 			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
 		end, "Forget")
+		Controls.LauncherX = Slider(Settings, "CLOVER button: left (0) to right (100)", 0, 100, 100, 1, function(Value)
+			if Suite.MoveLauncher then
+				Suite:MoveLauncher(Value / 100, Suite.LauncherFractionY or 0)
+				Suite.LauncherFractionX = Value / 100
+			end
+		end)
+		Controls.LauncherY = Slider(Settings, "CLOVER button: top (0) to bottom (100)", 0, 100, 0, 1, function(Value)
+			if Suite.MoveLauncher then
+				Suite.LauncherFractionY = Value / 100
+				Suite:MoveLauncher(Suite.LauncherFractionX or 1, Value / 100)
+			end
+		end)
+		Button(Settings, "Reset the CLOVER button position", function()
+			if Suite.ResetLauncher then
+				Suite:ResetLauncher()
+			end
+		end, "Reset")
+		Note(Settings, "You can also drag the CLOVER button itself. If dragging does not work on your device, use the two sliders above.", 40)
 		Button(Settings, "Unload script", function()
 			Suite:Destroy()
 		end, "Unload")
@@ -6773,6 +6791,10 @@ do
 		local LauncherDrag, LauncherMoved, LauncherGrab, LauncherStart
 		local function PlaceLauncher(X, Y)
 			local Size = Gui.AbsoluteSize
+			if Size.X < 100 or Size.Y < 100 then
+				local Camera = workspace.CurrentCamera
+				Size = Camera and Camera.ViewportSize or Vector2.new(800, 600)
+			end
 			X = math.clamp(X, 0, math.max(0, Size.X - Launcher.AbsoluteSize.X))
 			Y = math.clamp(Y, 0, math.max(0, Size.Y - Launcher.AbsoluteSize.Y))
 			Launcher.AnchorPoint = Vector2.new(0, 0)
@@ -6781,6 +6803,19 @@ do
 		end
 		if Preferences and typeof(Preferences.LauncherPos) == "Vector2" then
 			PlaceLauncher(Preferences.LauncherPos.X, Preferences.LauncherPos.Y)
+		end
+		function Suite.MoveLauncher(Self, FractionX, FractionY)
+			local Size = Gui.AbsoluteSize
+			if Size.X < 100 or Size.Y < 100 then
+				local Camera = workspace.CurrentCamera
+				Size = Camera and Camera.ViewportSize or Vector2.new(800, 600)
+			end
+			PlaceLauncher((Size.X - Launcher.AbsoluteSize.X) * FractionX, (Size.Y - Launcher.AbsoluteSize.Y) * FractionY)
+		end
+		function Suite.ResetLauncher(Self)
+			Launcher.AnchorPoint = Vector2.new(1, 0)
+			Launcher.Position = UDim2.new(1, -12, 0, 12)
+			Suite.LauncherPos = nil
 		end
 		Hook(Launcher.InputBegan, function(Input)
 			if IsPress(Input) then
