@@ -40,7 +40,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.51",
+	Version = "2026-12-10.52",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -61,6 +61,7 @@ local Suite = {
 	NextSkill = 0,
 	SkillInterval = 0.06,
 	SpamTime = 4,
+	SmartWeapons = "All",
 	SkillIndex = 1,
 	WatchTimeout = 10,
 	TravelSpeed = 120,
@@ -1354,8 +1355,26 @@ end
 
 function Suite.SmartSlot(Self, Profile, Current)
 	local Order = {"Grimoire", "Sword", "Melee"}
+	local Sets = {
+		GrimoireSword = {Grimoire = true, Sword = true},
+		MeleeGrimoire = {Grimoire = true, Melee = true},
+		SwordMelee = {Sword = true, Melee = true}
+	}
+	local Allowed = Sets[Self.SmartWeapons]
+	if Allowed then
+		local Filtered = {}
+		for Index, Slot in Order do
+			if Allowed[Slot] then
+				table.insert(Filtered, Slot)
+			end
+		end
+		Order = Filtered
+	end
 	local Now = os.clock()
 	local Choice = Self.SmartChoice
+	if Choice and Allowed and not Allowed[Choice] then
+		Choice = nil
+	end
 	if not Choice or not Self:SlotAvailable(Profile, Choice) then
 		Choice = nil
 		for Index, Slot in Order do
@@ -1364,7 +1383,7 @@ function Suite.SmartSlot(Self, Profile, Current)
 				break
 			end
 		end
-		Choice = Choice or "Melee"
+		Choice = Choice or (type(Current) == "string" and Current) or "Melee"
 		Self.SmartSince = Now
 	end
 	Self.SmartLeft = Self.SmartLeft or {}
@@ -6462,6 +6481,20 @@ do
 			Suite:Set("SmartSwitch", Value)
 			Suite.NextEquip = 0
 		end)
+		Controls.SmartWeapons = Dropdown(Combat, "Smart switching weapons", {
+			Placeholder = "Smart switching weapons",
+			Current = Suite.SmartWeapons,
+			OnSelect = function(Id)
+				Suite.SmartWeapons = Id
+				Suite.SmartChoice = nil
+			end
+		})
+		Controls.SmartWeapons:SetItems({
+			{Id = "All", Label = "All (Grimoire, Sword, Melee)"},
+			{Id = "GrimoireSword", Label = "Grimoire and Sword only"},
+			{Id = "MeleeGrimoire", Label = "Melee and Grimoire only"},
+			{Id = "SwordMelee", Label = "Sword and Melee only"}
+		})
 		Controls.SkillInput = Dropdown(Combat, "Skill input", {
 			Placeholder = "Skill input",
 			Current = Suite.SkillInput,
