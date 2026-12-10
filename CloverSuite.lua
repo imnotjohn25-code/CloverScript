@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.65",
+	Version = "2026-12-10.66",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5737,6 +5737,14 @@ function Suite.Tick(Self)
 		else
 			if Self.LandSince then
 				Self.AttackAfter = os.clock() + 1 -- one second after landing before attacking
+				local Down = Self:Ground(Root.Position)
+				local Movers = {}
+				for Index, Part in Self.Character:GetDescendants() do
+					if Part:IsA("BodyMover") or Part:IsA("LinearVelocity") or Part:IsA("AlignOrientation") or Part:IsA("VectorForce") then
+						table.insert(Movers, Part.ClassName .. ":" .. Part.Name)
+					end
+				end
+				Self:DebugLog(string.format("landed: slot %s, flying %s, state %s, ground gap %s, boss gap %s, movers %s", tostring(Player:GetAttribute("Slot")), tostring(Player:GetAttribute("Flying")), tostring(Humanoid:GetState()), Down and string.format("%.1f", Root.Position.Y - Down.Y) or "none", Self.Motion and Self.Motion.Target and string.format("%.1f", Root.Position.Y - Self.Motion.Target.Root.Position.Y) or "none", table.concat(Movers, ",")))
 			end
 			Self.LandSince = nil
 			if os.clock() < (Self.AttackAfter or 0) then
