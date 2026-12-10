@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.56",
+	Version = "2026-12-10.57",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4016,7 +4016,17 @@ function Suite.ShopPublish(Self)
 				table.insert(List, {Id = Item.id, Label = tostring(Item.name or Item.id) .. " - " .. tostring(Item.cost or "?") .. " crests", Group = tostring(Item.shelf or "Shop")})
 			end
 		end
-		Self.Controls.ShopList:SetItems(List)
+		-- Only rebuild the dropdown when the item list really changed. Every purchase makes the game resend
+		-- the shop, and rebuilding the list each time made it jump while you were ticking items.
+		local Parts = {}
+		for Index, Entry in List do
+			Parts[Index] = Entry.Id .. "|" .. Entry.Label
+		end
+		local Signature = table.concat(Parts, ";")
+		if Signature ~= Self.ShopSignature then
+			Self.ShopSignature = Signature
+			Self.Controls.ShopList:SetItems(List)
+		end
 	end
 end
 
