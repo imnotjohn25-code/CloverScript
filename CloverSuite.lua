@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.76",
+	Version = "2026-12-11.77",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -2221,6 +2221,34 @@ function Suite.SpyStart(Self)
 				Self:SpyAdd("<- " .. Name .. "  " .. Self:SerializeArgs(...))
 			end))
 		end
+	end
+	-- Every other remote too (potions, items ...), except the noisy combat ones.
+	local Quiet = {Damage = true, VFX = true, Familiar = true, ClientFX = true, Profile = true}
+	local Known = {}
+	for Index, Name in Self.SpyNames do
+		Known[Name] = true
+	end
+	for Index, Remote in (Remotes and Remotes:GetDescendants() or {}) do
+		if Remote:IsA("RemoteEvent") and not Quiet[Remote.Name] then
+			Self.SpySet[Remote.Name] = true
+			if not Known[Remote.Name] then
+				Known[Remote.Name] = true
+				local Name = Remote.Name
+				table.insert(Self.SpyConnections, Remote.OnClientEvent:Connect(function(...)
+					Self:SpyAdd("<- " .. Name .. "  " .. Self:SerializeArgs(...))
+				end))
+			end
+		end
+	end
+	local Humanoid = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+	if Humanoid then
+		local LastHealth = 0
+		table.insert(Self.SpyConnections, Humanoid.HealthChanged:Connect(function(Health)
+			if os.clock() - LastHealth > 0.5 then
+				LastHealth = os.clock()
+				Self:SpyAdd(string.format("health %.0f / %.0f", Health, Humanoid.MaxHealth))
+			end
+		end))
 	end
 	table.insert(Self.SpyConnections, Player.AttributeChanged:Connect(function(Name)
 		if Name ~= "Mana" and Name ~= "PlaytimeSecs" and Name ~= "SG_Prestreams" and Name ~= "UnionReadyAt" then
