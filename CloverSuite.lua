@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.68",
+	Version = "2026-12-11.69",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4120,8 +4120,13 @@ end
 function Suite.ShopStep(Self)
 	if Self.ShopDirty then
 		Self.ShopDirty = false
-		local Ok, Why = pcall(Self.ShopPublish, Self)
+		-- Building the rows needs the higher thread identity (the plain loop is refused).
+		local Ok, Why = true, nil
+		WithIdentity(function()
+			Ok, Why = pcall(Self.ShopPublish, Self)
+		end)
 		if not Ok then
+			Self.ShopSignature = nil
 			Self:DebugLog("shop list error: " .. tostring(Why))
 		end
 	end
@@ -6548,21 +6553,24 @@ do
 					Round(Box, 4)
 					Entries[Item.Id] = {Box = Box}
 					Entry.Activated:Connect(function()
-						if Config.Multi then
-							local On = Config.Set[Item.Id] ~= true
-							Config.Set[Item.Id] = On or nil
-							if Config.OnChange then
-								Config.OnChange(Item.Id, On)
+						-- Rows can be built from a thread with a different identity, so run the click at the high one.
+						WithIdentity(function()
+							if Config.Multi then
+								local On = Config.Set[Item.Id] ~= true
+								Config.Set[Item.Id] = On or nil
+								if Config.OnChange then
+									Config.OnChange(Item.Id, On)
+								end
+							else
+								Control.Current = Item.Id
+								Control.CurrentLabel = Item.Label
+								SetOpen(false)
+								if Config.OnSelect then
+									Config.OnSelect(Item.Id, Item.Label)
+								end
 							end
-						else
-							Control.Current = Item.Id
-							Control.CurrentLabel = Item.Label
-							SetOpen(false)
-							if Config.OnSelect then
-								Config.OnSelect(Item.Id, Item.Label)
-							end
-						end
-						Refresh()
+							Refresh()
+						end)
 					end)
 					Height += 34
 				end
