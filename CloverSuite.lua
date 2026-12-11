@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-10.67",
+	Version = "2026-12-11.68",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -450,6 +450,22 @@ function Suite.MotionStep(Self)
 		end
 		Forward = Target.Forward or Vector3.new(0, 0, -1)
 		local Depth = Self.DepthOverride or ((Self.Mode == "Raid") and Self.RaidDepth or Self.Depth)
+		-- Big bosses have a high root, so standing "Depth" below it leaves you floating. Use the depth that
+		-- puts you on the ground, as far as the weapon can still reach (grimoire aim is computed from it too).
+		if Self.Flags.GroundFight and (Self.Mode == "Mobs" or Self.Mode == "Bosses" or Self.Mode == "BossRush") then
+			local Clock = os.clock()
+			if Clock >= (Motion.GroundAt or 0) then
+				Motion.GroundAt = Clock + 0.4
+				local Down = Self:Ground(Target.Root.Position)
+				Motion.GroundY = Down and Down.Y or nil
+			end
+			if Motion.GroundY then
+				local Needed = Target.Root.Position.Y - Motion.GroundY
+				if Needed > Depth then
+					Depth = math.min(Needed, math.max(Depth, 4 * Profile.Reach - 1.5))
+				end
+			end
+		end
 		local Rise = Depth + 0.6 - LaunchUp.Y
 		local Offset = 4 * Profile.Reach
 		local Velocity = PredictionVelocity(Target, Profile)
@@ -485,21 +501,6 @@ function Suite.MotionStep(Self)
 		end
 		Motion.LastCombatPosition = Target.Root.Position
 		Motion.Position = Target.Root.Position + Forward * Offset - Vector3.new(0, Depth, 0)
-		-- Big bosses have a high root, so standing "Depth" below it leaves you floating. Come down to the
-		-- ground as far as the weapon can still reach the boss.
-		if Self.Flags.GroundFight and not Profile.Projectile and (Self.Mode == "Mobs" or Self.Mode == "Bosses") then
-			local Now = os.clock()
-			if Now >= (Motion.GroundAt or 0) then
-				Motion.GroundAt = Now + 0.4
-				local Down = Self:Ground(Motion.Position)
-				Motion.GroundY = Down and Down.Y or nil
-			end
-			local GroundY = Motion.GroundY
-			if GroundY and Motion.Position.Y > GroundY + 1 then
-				local LowestReach = Target.Root.Position.Y - (4 * Profile.Reach - 1.5)
-				Motion.Position = Vector3.new(Motion.Position.X, math.max(GroundY, LowestReach), Motion.Position.Z)
-			end
-		end
 		Motion.Upright = CFrame.lookAt(Vector3.zero, -Forward)
 		if Profile.Projectile then
 			Motion.Aim = ProjectileAim(Motion.Position, Target.Root.Position + Vector3.new(0, 0.6, 0), Velocity, Profile)
@@ -4119,11 +4120,8 @@ end
 function Suite.ShopStep(Self)
 	if Self.ShopDirty then
 		Self.ShopDirty = false
-		local Ok, Why
-		WithIdentity(function()
-			Ok, Why = pcall(Self.ShopPublish, Self)
-		end)
-		if Ok == false then
+		local Ok, Why = pcall(Self.ShopPublish, Self)
+		if not Ok then
 			Self:DebugLog("shop list error: " .. tostring(Why))
 		end
 	end
@@ -6911,9 +6909,14 @@ do
 			Suite.ShopNext = 0
 			Suite.ShopFails = 0
 		end)
-		Controls.ShopList = Dropdown(Rush, "Shop items to buy", {Multi = true, Set = Suite.SelectedShop, Placeholder = "Select items to buy", EmptyText = function() return "Press Load shop list, or open Brannoc's shop once." end, OnChange = function()
+		Controls.ShopList = Dropdown(Rush, "Shop items to buy", {Multi = true, Set = Suite.SelectedShop, Placeholder = "Select items to buy", EmptyText = function() return "Press Load shop list, or open Brannoc's shop once." end, OnChange = function(Id, On)
 			Suite.ShopBlocked = {}
 			Suite.ShopNext = 0
+			local Count = 0
+			for Key in Suite.SelectedShop do
+				Count += 1
+			end
+			Suite:DebugLog("shop pick: " .. tostring(Id) .. " " .. (On and "on" or "off") .. ", " .. Count .. " ticked")
 		end})
 		Button(Rush, "Load shop list (stand near Brannoc)", function()
 			Suite:HookRush()
