@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.70",
+	Version = "2026-12-11.71",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -2162,7 +2162,113 @@ function Suite.SerializeArgs(Self, ...)
 	return table.concat(Parts, " | ")
 end
 
+-- Long-run recorder: keeps every game message except the noisy combat ones, in a big list that is
+-- also saved to CloverAdventure/abyss_record.txt, so a 30-60 minute run can be sent in parts.
+Suite.RecordNoise = {"<- Damage", "<- VFX", "<- Familiar", "<- ClientFX", "<- Profile", "target attr", "NatureNear", "attr ClipName", "attr ClipSeq", "attr BossCine", "-> Combat", "-> M1", "-> Skill", "-> Hit"}
+Suite.RecordNoisyRemotes = {Damage = true, VFX = true, Familiar = true, ClientFX = true, Profile = true, Combat = true, M1 = true, Skill = true, Hit = true}
+
+function Suite.RecordAdd(Self, Line)
+	for Index, Word in Self.RecordNoise do
+		if string.find(Line, Word, 1, true) then
+			return
+		end
+	end
+	local List = Self.RecAll
+	local Last = List[#List]
+	if Last and string.sub(Last, string.find(Last, " ") or 1) == string.sub(Line, string.find(Line, " ") or 1) then
+		return
+	end
+	table.insert(List, Line)
+	if #List > 8000 then
+		table.remove(List, 1)
+		Self.RecCopyAt = math.max(1, (Self.RecCopyAt or 1) - 1)
+	end
+	Self.RecDirty = true
+end
+
+function Suite.RecordFlush(Self)
+	if not Self.Recording or not Self.RecDirty or os.clock() < (Self.RecFlushAt or 0) then
+		return
+	end
+	Self.RecFlushAt = os.clock() + 15
+	Self.RecDirty = false
+	if Self:ConfigPrepare() then
+		pcall(writefile, "CloverAdventure/abyss_record.txt", table.concat(Self.RecAll, "\n"))
+	end
+end
+
+function Suite.RecordStart(Self)
+	Self.RecAll = Self.RecAll or {}
+	Self.RecCopyAt = Self.RecCopyAt or 1
+	Self.Recording = true
+	Self.BossDebug = true -- so the script's own step messages are recorded too
+	if not Self.Spying then
+		Self:SpyStart()
+	end
+	Self.SpyBegan = Self.SpyBegan or os.clock()
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	Self.RecConnections = Self.RecConnections or {}
+	for Index, Remote in (Remotes and Remotes:GetDescendants() or {}) do
+		if Remote:IsA("RemoteEvent") and not Self.RecordNoisyRemotes[Remote.Name] then
+			Self.SpySet[Remote.Name] = true
+			if not Self.SpyNameSet or not Self.SpyNameSet[Remote.Name] then
+				local Known = false
+				for Position, Name in Self.SpyNames do
+					if Name == Remote.Name then
+						Known = true
+					end
+				end
+				if not Known then
+					local Name = Remote.Name
+					table.insert(Self.RecConnections, Remote.OnClientEvent:Connect(function(...)
+						Self:SpyAdd("<- " .. Name .. "  " .. Self:SerializeArgs(...))
+					end))
+				end
+			end
+		end
+	end
+	Self:SpyAdd("recording started")
+end
+
+function Suite.RecordStop(Self)
+	Self.Recording = false
+	Self.RecDirty = true
+	Self.RecFlushAt = 0
+	Self:RecordFlush()
+	for Index, Connection in Self.RecConnections or {} do
+		Connection:Disconnect()
+	end
+	Self.RecConnections = {}
+end
+
+function Suite.RecordCopy(Self)
+	local List = Self.RecAll or {}
+	if #List == 0 then
+		Self:Notify("Recorder", "Nothing recorded yet. Turn the recorder on and play first.", 6, "warn")
+		return
+	end
+	local Start = math.min(Self.RecCopyAt or 1, #List)
+	local Picked, Size = {}, 0
+	local Last = Start
+	for Index = Start, #List do
+		Size += #List[Index] + 1
+		if Size > 9000 and #Picked > 0 then
+			break
+		end
+		table.insert(Picked, List[Index])
+		Last = Index
+	end
+	local Text = table.concat(Picked, "\n")
+	local Clip = setclipboard or toclipboard
+	local Copied = type(Clip) == "function" and pcall(Clip, Text)
+	Self.RecCopyAt = Last + 1
+	Self:Notify("Recorder", (Copied and "Copied" or "Could not copy") .. " lines " .. Start .. "-" .. Last .. " of " .. #List .. ". " .. (Last >= #List and "That was the last part." or "Press the button again for the next part."), 8, Copied and "success" or "warn")
+end
+
 function Suite.SpyAdd(Self, Text)
+	if Self.Recording then
+		Self:RecordAdd(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), string.sub(Text, 1, 220)))
+	end
 	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 220))
 	if #Self.SpyLog > 400 then
 		table.remove(Self.SpyLog, 1)
@@ -5676,6 +5782,7 @@ function Suite.Tick(Self)
 	Self:UnionStep(Root, Humanoid)
 	Self:RushWindowStep()
 	Self:ShopStep()
+	Self:RecordFlush()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -6734,6 +6841,24 @@ do
 				Suite:DebugStop()
 			end
 		end)
+		Controls.Recorder = Toggle(Home, "Long-run recorder (saves a whole dungeon run, skips combat noise)", false, function(Value)
+			if Value then
+				Suite:RecordStart()
+				Suite:Notify("Recorder", "Recording. Play the whole run, then use Copy next recorded part.", 6, "success")
+			else
+				Suite:RecordStop()
+			end
+		end)
+		Button(Home, "Copy next recorded part (press again for the next)", function()
+			Suite:RecordCopy()
+		end, "Copy")
+		Button(Home, "Restart recorded copy from the beginning", function()
+			Suite.RecCopyAt = 1
+		end, "Reset")
+		Button(Home, "Clear the recording", function()
+			Suite.RecAll = {}
+			Suite.RecCopyAt = 1
+		end, "Clear")
 		Button(Home, "Copy debug log", function()
 			Suite:SpyCopy()
 		end, "Copy")
