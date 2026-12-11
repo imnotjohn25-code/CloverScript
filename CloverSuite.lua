@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.77",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
+	Version = "2026-12-11.78",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -70,6 +70,8 @@ local Suite = {
 	TravelSpeed = 120,
 	FlyHeight = 80,
 	CrestCap = 5000,
+	PotionLow = 30,
+	PotionStop = 85,
 	AfkMethod = "Auto",
 	RaidName = "Eclipse",
 	RaidRuns = 0,
@@ -687,7 +689,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" and Key ~= "Potion" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -5740,6 +5742,69 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 	return nil
 end
 
+-- Auto health potion: starts when health is at or below PotionLow percent, keeps using potions until
+-- health is back at PotionStop percent. The game's own hotbar button (Hotbar.Potion_Health, text "x27" = how many
+-- are left) is pressed, so it always uses the potion you have equipped. The remote is UsePotion.
+function Suite.PotionStep(Self)
+	if Self.Dead or not Self.Flags.Potion then
+		Self.PotionActive = false
+		return
+	end
+	local Character = Player.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid or Humanoid.Health <= 0 or Humanoid.MaxHealth <= 0 then
+		return
+	end
+	local Ratio = Humanoid.Health / Humanoid.MaxHealth
+	if not Self.PotionActive and Ratio <= Self.PotionLow / 100 then
+		Self.PotionActive = true
+		Self:DebugLog(string.format("potion: health %.0f%%, drinking until %d%%", Ratio * 100, Self.PotionStop))
+	elseif Self.PotionActive and Ratio >= Self.PotionStop / 100 then
+		Self.PotionActive = false
+		Self:DebugLog(string.format("potion: health %.0f%%, stopped", Ratio * 100))
+	end
+	if not Self.PotionActive then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.PotionNext or 0) then
+		return
+	end
+	Self.PotionNext = Now + 1.2
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	local Hud = Gui and Gui:FindFirstChild("HUD")
+	local Hotbar = Hud and Hud:FindFirstChild("Hotbar")
+	local Button = Hotbar and Hotbar:FindFirstChild("Potion_Health")
+	if Button and Button:IsA("GuiButton") then
+		local Count = tonumber(string.match(ButtonLabel(Button), "(%d+)"))
+		if Count == 0 then
+			if not Self.PotionEmpty then
+				Self.PotionEmpty = true
+				Self:Notify("Potion", "No health potions left in the slot.", 6, "warn")
+				Self:DebugLog("potion: none left")
+			end
+			Self.PotionNext = Now + 5
+			return
+		end
+		Self.PotionEmpty = false
+		if FireButton(Button) then
+			Self:DebugLog(string.format("potion: pressed the potion button (%s), health %.0f%%", tostring(Count), Ratio * 100))
+			return
+		end
+		local X, Y = RawCenter(Button)
+		TapRaw(X, Y)
+		Self:DebugLog("potion: tapped the potion button")
+		return
+	end
+	-- No hotbar button found: send the message the game uses.
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("UsePotion")
+	if Remote and Remote:IsA("RemoteEvent") then
+		pcall(Remote.FireServer, Remote, "HealthPotionSupreme")
+		Self:DebugLog("potion: sent UsePotion, health " .. string.format("%.0f%%", Ratio * 100))
+	end
+end
+
 function Suite.DungeonTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	local Now = os.clock()
@@ -6124,6 +6189,7 @@ function Suite.Tick(Self)
 	Self:UnionStep(Root, Humanoid)
 	Self:RushWindowStep()
 	Self:ShopStep()
+	Self:PotionStep()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -7263,6 +7329,15 @@ do
 		Controls.Union = Toggle(Combat, "Auto Devil Union (transform again when ready)", Suite.Flags.Union, function(Value)
 			Suite:Set("Union", Value)
 			Suite.UnionNext = 0
+		end)
+		Controls.Potion = Toggle(Combat, "Auto health potion (uses your equipped potion)", Suite.Flags.Potion, function(Value)
+			Suite:Set("Potion", Value)
+		end)
+		Controls.PotionLow = Slider(Combat, "Drink when health is at or below (%)", 5, 70, Suite.PotionLow, 5, function(Value)
+			Suite.PotionLow = Value
+		end)
+		Controls.PotionStop = Slider(Combat, "Stop drinking when health is back to (%)", 50, 100, Suite.PotionStop, 5, function(Value)
+			Suite.PotionStop = Value
 		end)
 		Controls.GroundFight = Toggle(Combat, "Stand on the ground when fighting big bosses (instead of floating)", Suite.Flags.GroundFight, function(Value)
 			Suite:Set("GroundFight", Value)
