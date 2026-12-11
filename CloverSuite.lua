@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.69",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true},
+	Version = "2026-12-11.70",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -69,6 +69,7 @@ local Suite = {
 	WatchTimeout = 10,
 	TravelSpeed = 120,
 	FlyHeight = 80,
+	CrestCap = 5000,
 	AfkMethod = "Auto",
 	RaidName = "Eclipse",
 	RaidRuns = 0,
@@ -683,7 +684,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -4130,7 +4131,7 @@ function Suite.ShopStep(Self)
 			Self:DebugLog("shop list error: " .. tostring(Why))
 		end
 	end
-	if Self.Dead or not Self.Flags.Shop then
+	if Self.Dead or not (Self.Flags.Shop or Self.Spending) then
 		return
 	end
 	local Now = os.clock()
@@ -4167,6 +4168,7 @@ function Suite.ShopStep(Self)
 		if Self.ShopFails > 3 then
 			Self.ShopFails = 0
 			Self.ShopNext = Now + 60
+			Self.ShopIdle = true
 			Self:Notify("Shop", "Brannoc's shop did not answer. Stand near him and try again.", 6, "warn")
 			return
 		end
@@ -4182,6 +4184,7 @@ function Suite.ShopStep(Self)
 			if Item.locked ~= true and Item.owned ~= true and Cost <= Crests and not (Limit and Bought >= Limit) then
 				local Remote = Self.RushRemote
 				if Remote then
+					Self.ShopIdle = false
 					Self.ShopPending = {Id = Item.id, Name = Item.name or Item.id, At = Now, Crests = Crests, Bought = Bought}
 					pcall(Remote.FireServer, Remote, "buy", Item.id)
 					Self.ShopNext = Now + 0.5
@@ -4190,6 +4193,7 @@ function Suite.ShopStep(Self)
 			end
 		end
 	end
+	Self.ShopIdle = true
 	-- Nothing was bought: say why for each ticked item, at most once a minute.
 	if Now >= (Self.ShopSaidAt or 0) then
 		Self.ShopSaidAt = Now + 60
@@ -4277,6 +4281,7 @@ function Suite.RushAutoTick(Self, Profile, AttackProfile)
 		Self:StopMotion(false)
 		Self.SettleUntil = Now + 2
 		Self.RushRuns = (Self.RushRuns or 0) + 1
+		Self.SpendBlock = false
 		Self:DebugLog("rush: left the Spire, runs " .. Self.RushRuns)
 	end
 	Self:StopFollowing()
@@ -4284,6 +4289,30 @@ function Suite.RushAutoTick(Self, Profile, AttackProfile)
 	if Now < (Self.RushNextStart or 0) then
 		Self.Status = string.format("Boss Rush: next climb in %ds (runs %d)", math.ceil(Self.RushNextStart - Now), Self.RushRuns or 0)
 		return nil
+	end
+	-- Crests are capped (5000): stop climbing, buy the ticked shop items, then carry on.
+	if Self.Flags.RushSpend and next(Self.SelectedShop) ~= nil then
+		local Crests = tonumber(Player:GetAttribute("Crests")) or 0
+		if not Self.Spending and not Self.SpendBlock and Crests >= Self.CrestCap then
+			Self.Spending = true
+			Self.SpendSince = Now
+			Self.ShopIdle = false
+			Self.ShopBlocked = {}
+			Self.ShopNext = 0
+			Self:DebugLog("rush: " .. Crests .. " crests, buying from the shop before the next climb")
+			Self:Notify("Boss Rush", "Crests are at " .. Crests .. ". Buying from Brannoc before the next climb.", 6, "success")
+		end
+		if Self.Spending then
+			if Self.ShopIdle or Now - Self.SpendSince > 150 then
+				Self.Spending = false
+				Self.SpendBlock = true
+				Self.RushStarting = nil
+				Self:DebugLog("rush: shop buying finished, crests " .. tostring(Player:GetAttribute("Crests")) .. ", back to the Spire")
+			else
+				Self.Status = "Boss Rush: crests at the cap, buying from Brannoc (" .. tostring(Player:GetAttribute("Crests")) .. ")"
+				return nil
+			end
+		end
 	end
 	local Start = Self.RushStarting
 	if not Start then
@@ -6912,6 +6941,12 @@ do
 		Controls.RushList = Dropdown(Rush, "Dungeon bosses", {Multi = true, Set = Suite.SelectedRush, Placeholder = "Auto-detect dungeon bosses", EmptyText = function() return Suite.TargetsStatus or "No bosses known yet. Enter the dungeon, then press Refresh list." end, OnChange = function()
 			Suite.Target = nil
 		end})
+		Controls.RushSpend = Toggle(Rush, "At the crest cap: stop, buy the ticked shop items, then keep climbing", Suite.Flags.RushSpend, function(Value)
+			Suite:Set("RushSpend", Value)
+		end)
+		Controls.CrestCap = Slider(Rush, "Crest cap to stop at", 500, 5000, Suite.CrestCap, 100, function(Value)
+			Suite.CrestCap = Value
+		end)
 		Controls.Shop = Toggle(Rush, "Auto buy from Brannoc's shop (Gauntlet Crests)", Suite.Flags.Shop, function(Value)
 			Suite:Set("Shop", Value)
 			Suite.ShopNext = 0
