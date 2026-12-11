@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.75",
+	Version = "2026-12-11.76",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5475,6 +5475,126 @@ function Suite.AbyssGoDoor(Self, Root)
 	return true
 end
 
+-- Nearest model or part whose name contains the word (the circle, the wisp), not counting enemies or you.
+function Suite.AbyssFind(Self, Word, Root)
+	Self.AbyssFound = Self.AbyssFound or {}
+	local Entry = Self.AbyssFound[Word]
+	local Now = os.clock()
+	if Entry and Now < Entry.Expires then
+		return Entry.Position
+	end
+	local Skip = {}
+	for Index, Name in {"Enemies", "NPCs", "Townsfolk", "RegionNPCs", "ClientFX", "Familiars"} do
+		Skip[#Skip + 1] = workspace:FindFirstChild(Name)
+	end
+	local Best, Cost
+	for Index, Object in workspace:GetDescendants() do
+		if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Word, 1, true) then
+			local Blocked = Player.Character ~= nil and Object:IsDescendantOf(Player.Character)
+			for Place, Folder in Skip do
+				if Folder and Object:IsDescendantOf(Folder) then
+					Blocked = true
+				end
+			end
+			if not Blocked then
+				local At
+				if Object:IsA("BasePart") then
+					At = Object.Position
+				else
+					local Ok, Pivot = pcall(Object.GetPivot, Object)
+					At = Ok and Pivot.Position or nil
+				end
+				if At then
+					local Distance = (At - Root.Position).Magnitude
+					if not Cost or Distance < Cost then
+						Best, Cost = At, Distance
+					end
+				end
+			end
+		end
+	end
+	Self.AbyssFound[Word] = {Position = Best, Expires = Now + (Word == "wisp" and 0.8 or 3)}
+	return Best
+end
+
+-- "Stand in the circle to hold it!": stand in the circle, and kill the foes that come into it.
+function Suite.AbyssCircle(Self, Root, AttackProfile)
+	local Spot = Self:AbyssFind("circle", Root)
+	if not Spot then
+		return false
+	end
+	local Flat = Vector3.new(Spot.X - Root.Position.X, 0, Spot.Z - Root.Position.Z).Magnitude
+	if Flat > 6 then
+		Self.Status = "Auto Abyss: going to the circle"
+		if os.clock() >= (Self.AbyssNextTravel or 0) then
+			Self.AbyssNextTravel = os.clock() + 1
+			Self:Travel(Spot, true)
+		end
+		return true
+	end
+	local Record = Self:FindAnyEnemy(Spot, 45, true)
+	if Record then
+		local Fighting = Self:DgFight(AttackProfile, Record)
+		if Fighting then
+			Self.Status = "Auto Abyss: holding the circle, fighting " .. Record.Model.Name
+			return true, Fighting
+		end
+	end
+	Self.Status = "Auto Abyss: holding the circle"
+	return true
+end
+
+-- "Escort the lantern wisp to the far door": stay close to the wisp so it moves, kill what attacks it.
+function Suite.AbyssWisp(Self, Root, AttackProfile)
+	local Spot = Self:AbyssFind("wisp", Root)
+	if not Spot then
+		return false
+	end
+	local Distance = (Spot - Root.Position).Magnitude
+	if Distance > 20 then
+		Self.Status = "Auto Abyss: catching up with the wisp"
+		if os.clock() >= (Self.AbyssNextTravel or 0) then
+			Self.AbyssNextTravel = os.clock() + 0.6
+			Self:Travel(Spot, true)
+		end
+		return true
+	end
+	local Record = Self:FindAnyEnemy(Spot, 45, true)
+	if Record then
+		local Fighting = Self:DgFight(AttackProfile, Record)
+		if Fighting then
+			Self.Status = "Auto Abyss: guarding the wisp, fighting " .. Record.Model.Name
+			return true, Fighting
+		end
+	end
+	Self.Status = "Auto Abyss: staying with the wisp"
+	return true
+end
+
+-- "Pull every lever before the time runs out (3/4)": go to each lever prompt, nearest first.
+function Suite.AbyssLever(Self, Root)
+	local Best, BestAt, Cost
+	for Index, Prompt in Self:DgPrompts() do
+		if Prompt.Parent and Prompt.Enabled and os.clock() - (Self.DgUsed[Prompt] or -1000) > 8 then
+			local Text = string.lower(Prompt.ActionText .. " " .. Prompt.ObjectText .. " " .. Prompt.Parent.Name)
+			if string.find(Text, "lever", 1, true) or string.find(Text, "pull", 1, true) then
+				local At = PromptPosition(Prompt)
+				if At then
+					local Distance = (At - Root.Position).Magnitude
+					if not Cost or Distance < Cost then
+						Best, BestAt, Cost = Prompt, At, Distance
+					end
+				end
+			end
+		end
+	end
+	if Best then
+		Self:DgInteract(Root, Best, BestAt, "lever")
+		return true
+	end
+	return false
+end
+
 function Suite.AbyssTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
@@ -5512,6 +5632,28 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 		return nil
 	end
 	local Left = tonumber(Player:GetAttribute("AbyssLeft")) or 0
+	-- Puzzle floors: the goal text says what to do.
+	local Goal = string.lower(tostring(Player:GetAttribute("AbyssGoal") or ""))
+	if Goal ~= Self.AbyssGoalSeen then
+		Self.AbyssGoalSeen = Goal
+		Self:DebugLog("abyss: goal " .. Goal)
+	end
+	if Goal ~= "" then
+		local Handled, Fighting
+		if string.find(Goal, "lever", 1, true) then
+			Handled = Self:AbyssLever(Root)
+		elseif string.find(Goal, "brazier", 1, true) then
+			Handled = Self:AbyssBrazier(Root)
+		elseif string.find(Goal, "circle", 1, true) then
+			Handled, Fighting = Self:AbyssCircle(Root, AttackProfile)
+		elseif string.find(Goal, "wisp", 1, true) then
+			Handled, Fighting = Self:AbyssWisp(Root, AttackProfile)
+		end
+		if Handled then
+			Self.AbyssIdleSince = nil
+			return Fighting
+		end
+	end
 	local Record = Self:DgEnemy(Root)
 	if Record then
 		Self.AbyssIdleSince = nil
