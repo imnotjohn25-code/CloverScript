@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.73",
+	Version = "2026-12-11.75",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -529,7 +529,10 @@ function Suite.MotionStep(Self)
 		end
 		Motion.LastGlide = Now
 		-- Ride the broom while gliding so it looks like flying (the weapon comes back when we arrive).
-		if Self.Flags.Broom and Self.NativeReady and Player:GetAttribute("Slot") ~= "Broom" and Now >= (Self.NextBroom or 0) then
+		-- Inside dungeons, raids and the Abyss the rooms are small and the game pulls you back when you leave them,
+		-- so there is no broom and no high cruise there; the glide stays at ground level.
+		local Indoor = Self.Mode == "Abyss" or Self.Mode == "Dungeon" or Self.Mode == "Raid" or Self.Mode == "BossRush"
+		if Self.Flags.Broom and not Indoor and Self.NativeReady and Player:GetAttribute("Slot") ~= "Broom" and Now >= (Self.NextBroom or 0) then
 			Self.NextBroom = Now + 1.5
 			local Held = Player:GetAttribute("Slot")
 			if type(Held) == "string" and Held ~= "Broom" and Held ~= "" then
@@ -543,7 +546,7 @@ function Suite.MotionStep(Self)
 		if Motion.BroomReadyAt and Now < Motion.BroomReadyAt then
 			Step = 0 -- wait one second after equipping the broom before flying off
 		end
-		if Self.FlyHeight > 0 then
+		if Self.FlyHeight > 0 and not Indoor then
 			-- Climb straight up to a cruise height, fly level over the walls, then drop onto the target.
 			if not Motion.Gliding or not Motion.CruiseY then
 				Motion.CruiseY = math.max(Here.Y, Place.Y) + Self.FlyHeight
@@ -5392,6 +5395,86 @@ function Suite.AbyssBrazier(Self, Root)
 	return false
 end
 
+-- After the floor is clear the exit door opens and you just walk through it. Look for door-like parts,
+-- skip the one we came in by, and walk to the nearest one that we have not tried yet on this floor.
+local AbyssDoorWords = {"door", "gate", "portal", "exit", "archway", "doorway"}
+
+function Suite.AbyssGoDoor(Self, Root)
+	local Now = os.clock()
+	if not Self.AbyssDoorGoal then
+		if not Self.AbyssDoorCache or Now >= (Self.AbyssDoorExpires or 0) then
+			Self.AbyssDoorExpires = Now + 2
+			local List = {}
+			local Skip = {}
+			for Index, Name in {"Enemies", "NPCs", "Townsfolk", "RegionNPCs", "ClientFX", "Familiars"} do
+				Skip[#Skip + 1] = workspace:FindFirstChild(Name)
+			end
+			for Index, Object in workspace:GetDescendants() do
+				if Object:IsA("BasePart") and #List < 60 and not (Player.Character and Object:IsDescendantOf(Player.Character)) then
+					local Text = string.lower(Object.Name .. " " .. (Object.Parent and Object.Parent.Name or ""))
+					for Position, Word in AbyssDoorWords do
+						if string.find(Text, Word, 1, true) then
+							local Blocked = false
+							for Place, Folder in Skip do
+								if Folder and Object:IsDescendantOf(Folder) then
+									Blocked = true
+								end
+							end
+							if not Blocked then
+								table.insert(List, Object)
+							end
+							break
+						end
+					end
+				end
+			end
+			Self.AbyssDoorCache = List
+		end
+		local Best, Cost
+		for Index, Part in Self.AbyssDoorCache do
+			if Part.Parent then
+				local At = Part.Position
+				local Distance = (At - Root.Position).Magnitude
+				local Behind = Self.AbyssFloorStart and (At - Self.AbyssFloorStart).Magnitude < 25
+				local Tried = false
+				for Place, Seen in Self.AbyssVisited do
+					if (Seen - At).Magnitude < 12 then
+						Tried = true
+					end
+				end
+				if not Behind and not Tried and Distance < 700 and (not Cost or Distance < Cost) then
+					Best, Cost = Part, Distance
+				end
+			end
+		end
+		if not Best then
+			return false
+		end
+		Self.AbyssDoorGoal = Best.Position
+		Self.AbyssDoorSince = Now
+		Self.AbyssDoorArrived = nil
+		Self:DebugLog(string.format("abyss: heading to %s (collide %s, transparency %.1f, %.0f studs)", Best:GetFullName(), tostring(Best.CanCollide), Best.Transparency, Cost))
+	end
+	local Goal = Self.AbyssDoorGoal
+	local Flat = Vector3.new(Goal.X - Root.Position.X, 0, Goal.Z - Root.Position.Z).Magnitude
+	if Flat > 6 and Now - Self.AbyssDoorSince < 25 then
+		if Now >= (Self.AbyssNextTravel or 0) then
+			Self.AbyssNextTravel = Now + 1
+			Self:Travel(Goal, true)
+		end
+		Self.Status = "Auto Abyss: walking to the next door"
+		return true
+	end
+	Self.AbyssDoorArrived = Self.AbyssDoorArrived or Now
+	if Now - Self.AbyssDoorArrived > 5 or Now - Self.AbyssDoorSince >= 25 then
+		table.insert(Self.AbyssVisited, Goal)
+		Self.AbyssDoorGoal = nil
+		Self.AbyssDoorArrived = nil
+	end
+	Self.Status = "Auto Abyss: at the door, waiting for the next floor"
+	return true
+end
+
 function Suite.AbyssTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
@@ -5418,6 +5501,11 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 		Self:DungeonReset()
 		Self.AbyssIdleSince = nil
 		Self.AbyssDumped = false
+		Self.AbyssDoorGoal = nil
+		Self.AbyssDoorArrived = nil
+		Self.AbyssVisited = {}
+		Self.AbyssDoorCache = nil
+		Self.AbyssFloorStart = Root and Root.Position or nil
 		Self:DebugLog("abyss: floor " .. tostring(Floor) .. ", goal " .. tostring(Player:GetAttribute("AbyssGoal")))
 	end
 	if Self:AbyssCard() then
@@ -5446,6 +5534,9 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 			Self:DgInteract(Root, Prompt, At, Mode == "down" and "stairs" or "next room")
 			return nil
 		end
+	end
+	if Self:AbyssGoDoor(Root) then
+		return nil
 	end
 	Self.AbyssIdleSince = Self.AbyssIdleSince or Now
 	Self.Status = string.format("Auto Abyss: floor %s, %d left, nothing to do yet", tostring(Floor), Left)
