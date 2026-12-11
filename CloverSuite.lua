@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.72",
+	Version = "2026-12-11.73",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5344,47 +5344,138 @@ function Suite.AbyssCard(Self)
 	return true
 end
 
+local RomanValues = {I = 1, II = 2, III = 3, IV = 4, V = 5, VI = 6, VII = 7, VIII = 8, IX = 9, X = 10}
+
+-- Roman numeral on a prompt or the object it belongs to (brazier "II" ...), or nil.
+local function PromptNumeral(Prompt)
+	local Texts = {Prompt.ObjectText, Prompt.ActionText}
+	local Parent = Prompt.Parent
+	for Level = 1, 3 do
+		if not Parent or Parent == workspace then
+			break
+		end
+		table.insert(Texts, Parent.Name)
+		Parent = Parent.Parent
+	end
+	for Index, Text in Texts do
+		for Token in string.gmatch(tostring(Text), "%f[%w]([IVX]+)%f[%W]") do
+			if RomanValues[Token] then
+				return RomanValues[Token]
+			end
+		end
+	end
+	return nil
+end
+
+-- "Light the braziers in order: I, II, III... (1/4)": press the brazier whose numeral is next.
+function Suite.AbyssBrazier(Self, Root)
+	local Goal = tostring(Player:GetAttribute("AbyssGoal") or "")
+	if not string.find(string.lower(Goal), "brazier", 1, true) then
+		return false
+	end
+	local Done = tonumber(string.match(Goal, "%((%d+)/%d+%)")) or 0
+	local Best, BestAt
+	for Index, Prompt in Self:DgPrompts() do
+		if Prompt.Parent and Prompt.Enabled and os.clock() - (Self.DgUsed[Prompt] or -1000) > 6 then
+			local Text = string.lower(Prompt.ActionText .. " " .. Prompt.ObjectText .. " " .. (Prompt.Parent and Prompt.Parent.Name or ""))
+			local Numeral = PromptNumeral(Prompt)
+			if Numeral == Done + 1 and (string.find(Text, "light", 1, true) or string.find(Text, "brazier", 1, true) or string.find(Text, "fire", 1, true) or string.find(Text, "flame", 1, true)) then
+				Best, BestAt = Prompt, PromptPosition(Prompt)
+				break
+			end
+		end
+	end
+	if Best and BestAt then
+		Self:DgInteract(Root, Best, BestAt, "brazier " .. (Done + 1))
+		return true
+	end
+	return false
+end
+
 function Suite.AbyssTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	Self:CloseDialog()
 	local Now = os.clock()
 	local Root = Self.Root
+	local Floor = Player:GetAttribute("AbyssFloor")
 	local Where = Player:GetAttribute("Dungeon")
-	if Where == nil or Where == "BossRush" then
+	if Floor == nil and (Where == nil or Where == "BossRush") then
 		Self.AbyssInside = false
+		Self.AbyssFloorSeen = nil
 		Self.Target = nil
 		Self:StopFollowing()
-		Self.Status = "Auto Abyss: enter the dungeon yourself, then I take over"
+		Self.Status = "Auto Abyss: enter the Abyss yourself, then I take over"
 		return nil
 	end
 	if not Self.AbyssInside then
 		Self.AbyssInside = true
 		Self:DungeonReset()
 		Self.SettleUntil = Now + 2
-		Self:DebugLog("abyss: inside " .. tostring(Where))
+		Self:DebugLog("abyss: inside, floor " .. tostring(Floor) .. ", dungeon " .. tostring(Where))
+	end
+	if Self.AbyssFloorSeen ~= Floor then
+		Self.AbyssFloorSeen = Floor
+		Self:DungeonReset()
+		Self.AbyssIdleSince = nil
+		Self.AbyssDumped = false
+		Self:DebugLog("abyss: floor " .. tostring(Floor) .. ", goal " .. tostring(Player:GetAttribute("AbyssGoal")))
 	end
 	if Self:AbyssCard() then
 		return nil
 	end
+	local Left = tonumber(Player:GetAttribute("AbyssLeft")) or 0
 	local Record = Self:DgEnemy(Root)
 	if Record then
+		Self.AbyssIdleSince = nil
 		local Fighting = Self:DgFight(AttackProfile, Record)
 		if Fighting then
-			Self.Status = "Auto Abyss: fighting " .. Record.Model.Name
+			Self.Status = string.format("Auto Abyss: floor %s, fighting %s (%d left)", tostring(Floor), Record.Model.Name, Left)
 			return Fighting
 		end
 	end
 	Self:StopFollowing()
 	Self.Target = nil
-	-- Room clear: take the way on (doors, portals, then stairs), nearest first.
+	if Self:AbyssBrazier(Root) then
+		return nil
+	end
+	-- Floor clear: take the way on (doors, portals, then stairs), nearest first.
 	for Index, Mode in {"work", "down"} do
 		local Prompt, At = Self:DgChoose(Root, Mode, 450)
 		if Prompt and At then
+			Self.AbyssIdleSince = nil
 			Self:DgInteract(Root, Prompt, At, Mode == "down" and "stairs" or "next room")
 			return nil
 		end
 	end
-	Self.Status = "Auto Abyss: room clear, looking for the way on"
+	Self.AbyssIdleSince = Self.AbyssIdleSince or Now
+	Self.Status = string.format("Auto Abyss: floor %s, %d left, nothing to do yet", tostring(Floor), Left)
+	-- Stuck for a while: write down what is around so the logic can be fixed.
+	if not Self.AbyssDumped and Now - Self.AbyssIdleSince > 6 then
+		Self.AbyssDumped = true
+		Self:DebugLog("abyss: idle on floor " .. tostring(Floor) .. ", left " .. Left .. ", goal " .. tostring(Player:GetAttribute("AbyssGoal")))
+		local Count = 0
+		for Index, Prompt in Self:DgPrompts(true) do
+			if Prompt.Parent and Prompt.Enabled then
+				local At = PromptPosition(Prompt)
+				if At and (At - Root.Position).Magnitude < 200 then
+					Count += 1
+					if Count <= 14 then
+						Self:DebugLog(string.format("abyss: prompt [%s] %s on %s, %.0f studs", Prompt.ActionText, Prompt.ObjectText, Prompt.Parent:GetFullName(), (At - Root.Position).Magnitude))
+					end
+				end
+			end
+		end
+		local Gui = Player:FindFirstChildOfClass("PlayerGui")
+		local Shown = 0
+		for Index, Object in Gui and Gui:GetDescendants() or {} do
+			if Object:IsA("GuiButton") and EffectivelyVisible(Object) then
+				Shown += 1
+				if Shown <= 14 then
+					Self:DebugLog("abyss: button " .. Object:GetFullName() .. " = " .. string.sub(ButtonLabel(Object), 1, 30))
+				end
+			end
+		end
+	end
 	return nil
 end
 
