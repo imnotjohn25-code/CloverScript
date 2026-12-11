@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.71",
+	Version = "2026-12-11.72",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -120,7 +120,7 @@ if Preferences then
 	if type(Preferences.Slot) == "string" then
 		Suite.Slot = Preferences.Slot
 	end
-	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Raid" or Preferences.Mode == "Dungeon" then
+	if Preferences.Mode == "Bosses" or Preferences.Mode == "Quest" or Preferences.Mode == "BossRush" or Preferences.Mode == "Raid" or Preferences.Mode == "Dungeon" or Preferences.Mode == "Abyss" then
 		Suite.Mode = Preferences.Mode
 	end
 	for Index, Pair in {{"SelectedMobs", Preferences.SelectedMobs}, {"SelectedBosses", Preferences.SelectedBosses}, {"SelectedRush", Preferences.SelectedRush}} do
@@ -2162,113 +2162,7 @@ function Suite.SerializeArgs(Self, ...)
 	return table.concat(Parts, " | ")
 end
 
--- Long-run recorder: keeps every game message except the noisy combat ones, in a big list that is
--- also saved to CloverAdventure/abyss_record.txt, so a 30-60 minute run can be sent in parts.
-Suite.RecordNoise = {"<- Damage", "<- VFX", "<- Familiar", "<- ClientFX", "<- Profile", "target attr", "NatureNear", "attr ClipName", "attr ClipSeq", "attr BossCine", "-> Combat", "-> M1", "-> Skill", "-> Hit"}
-Suite.RecordNoisyRemotes = {Damage = true, VFX = true, Familiar = true, ClientFX = true, Profile = true, Combat = true, M1 = true, Skill = true, Hit = true}
-
-function Suite.RecordAdd(Self, Line)
-	for Index, Word in Self.RecordNoise do
-		if string.find(Line, Word, 1, true) then
-			return
-		end
-	end
-	local List = Self.RecAll
-	local Last = List[#List]
-	if Last and string.sub(Last, string.find(Last, " ") or 1) == string.sub(Line, string.find(Line, " ") or 1) then
-		return
-	end
-	table.insert(List, Line)
-	if #List > 8000 then
-		table.remove(List, 1)
-		Self.RecCopyAt = math.max(1, (Self.RecCopyAt or 1) - 1)
-	end
-	Self.RecDirty = true
-end
-
-function Suite.RecordFlush(Self)
-	if not Self.Recording or not Self.RecDirty or os.clock() < (Self.RecFlushAt or 0) then
-		return
-	end
-	Self.RecFlushAt = os.clock() + 15
-	Self.RecDirty = false
-	if Self:ConfigPrepare() then
-		pcall(writefile, "CloverAdventure/abyss_record.txt", table.concat(Self.RecAll, "\n"))
-	end
-end
-
-function Suite.RecordStart(Self)
-	Self.RecAll = Self.RecAll or {}
-	Self.RecCopyAt = Self.RecCopyAt or 1
-	Self.Recording = true
-	Self.BossDebug = true -- so the script's own step messages are recorded too
-	if not Self.Spying then
-		Self:SpyStart()
-	end
-	Self.SpyBegan = Self.SpyBegan or os.clock()
-	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
-	Self.RecConnections = Self.RecConnections or {}
-	for Index, Remote in (Remotes and Remotes:GetDescendants() or {}) do
-		if Remote:IsA("RemoteEvent") and not Self.RecordNoisyRemotes[Remote.Name] then
-			Self.SpySet[Remote.Name] = true
-			if not Self.SpyNameSet or not Self.SpyNameSet[Remote.Name] then
-				local Known = false
-				for Position, Name in Self.SpyNames do
-					if Name == Remote.Name then
-						Known = true
-					end
-				end
-				if not Known then
-					local Name = Remote.Name
-					table.insert(Self.RecConnections, Remote.OnClientEvent:Connect(function(...)
-						Self:SpyAdd("<- " .. Name .. "  " .. Self:SerializeArgs(...))
-					end))
-				end
-			end
-		end
-	end
-	Self:SpyAdd("recording started")
-end
-
-function Suite.RecordStop(Self)
-	Self.Recording = false
-	Self.RecDirty = true
-	Self.RecFlushAt = 0
-	Self:RecordFlush()
-	for Index, Connection in Self.RecConnections or {} do
-		Connection:Disconnect()
-	end
-	Self.RecConnections = {}
-end
-
-function Suite.RecordCopy(Self)
-	local List = Self.RecAll or {}
-	if #List == 0 then
-		Self:Notify("Recorder", "Nothing recorded yet. Turn the recorder on and play first.", 6, "warn")
-		return
-	end
-	local Start = math.min(Self.RecCopyAt or 1, #List)
-	local Picked, Size = {}, 0
-	local Last = Start
-	for Index = Start, #List do
-		Size += #List[Index] + 1
-		if Size > 9000 and #Picked > 0 then
-			break
-		end
-		table.insert(Picked, List[Index])
-		Last = Index
-	end
-	local Text = table.concat(Picked, "\n")
-	local Clip = setclipboard or toclipboard
-	local Copied = type(Clip) == "function" and pcall(Clip, Text)
-	Self.RecCopyAt = Last + 1
-	Self:Notify("Recorder", (Copied and "Copied" or "Could not copy") .. " lines " .. Start .. "-" .. Last .. " of " .. #List .. ". " .. (Last >= #List and "That was the last part." or "Press the button again for the next part."), 8, Copied and "success" or "warn")
-end
-
 function Suite.SpyAdd(Self, Text)
-	if Self.Recording then
-		Self:RecordAdd(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), string.sub(Text, 1, 220)))
-	end
 	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 220))
 	if #Self.SpyLog > 400 then
 		table.remove(Self.SpyLog, 1)
@@ -5398,6 +5292,102 @@ function Suite.DungeonReset(Self)
 	Self.DgTryStairs = false
 end
 
+-- Auto Abyss: you enter the dungeon yourself. Then it kills every enemy in the room, picks a random card
+-- when the game shows cards, and walks on to the next room (door / portal / stairs prompts).
+local AbyssCardSkip = {"leave", "exit", "quit", "abandon", "give up", "reset", "restart", "map", "back"}
+
+function Suite.AbyssCard(Self)
+	local Now = os.clock()
+	if Now < (Self.AbyssNextCard or 0) then
+		return false
+	end
+	Self.AbyssNextCard = Now + 0.6
+	local Gui = Player:FindFirstChildOfClass("PlayerGui")
+	if not Gui then
+		return false
+	end
+	local Options, Names = {}, {}
+	for Index, Object in Gui:GetDescendants() do
+		if Object:IsA("GuiButton") and EffectivelyVisible(Object) then
+			local Path = string.lower(Object:GetFullName())
+			if string.find(Path, "card", 1, true) then
+				local Label = ButtonLabel(Object)
+				if not Self:HasWord(Label, AbyssCardSkip) then
+					table.insert(Options, Object)
+					table.insert(Names, Object.Name .. "=" .. string.sub(Label, 1, 20))
+				end
+			end
+		end
+	end
+	if #Options == 0 then
+		Self.AbyssCardKey = nil
+		return false
+	end
+	local Key = table.concat(Names, "|")
+	if Self.AbyssCardKey ~= Key then
+		Self.AbyssCardKey = Key
+		Self:DebugLog("abyss: card buttons: " .. string.sub(Key, 1, 200))
+		Self.AbyssCardAt = Now + 0.8 -- let the cards finish appearing
+	end
+	if Now < (Self.AbyssCardAt or 0) then
+		Self.Status = "Auto Abyss: cards on screen"
+		return true
+	end
+	local Pick = Options[math.random(1, #Options)]
+	Self.AbyssNextCard = Now + 1.5
+	if not FireButton(Pick) then
+		local X, Y = RawCenter(Pick)
+		TapRaw(X, Y)
+	end
+	Self:DebugLog("abyss: picked card " .. Pick:GetFullName())
+	Self.Status = "Auto Abyss: picked a card"
+	return true
+end
+
+function Suite.AbyssTick(Self, Profile, AttackProfile)
+	Self.PendingQuest = nil
+	Self:CloseDialog()
+	local Now = os.clock()
+	local Root = Self.Root
+	local Where = Player:GetAttribute("Dungeon")
+	if Where == nil or Where == "BossRush" then
+		Self.AbyssInside = false
+		Self.Target = nil
+		Self:StopFollowing()
+		Self.Status = "Auto Abyss: enter the dungeon yourself, then I take over"
+		return nil
+	end
+	if not Self.AbyssInside then
+		Self.AbyssInside = true
+		Self:DungeonReset()
+		Self.SettleUntil = Now + 2
+		Self:DebugLog("abyss: inside " .. tostring(Where))
+	end
+	if Self:AbyssCard() then
+		return nil
+	end
+	local Record = Self:DgEnemy(Root)
+	if Record then
+		local Fighting = Self:DgFight(AttackProfile, Record)
+		if Fighting then
+			Self.Status = "Auto Abyss: fighting " .. Record.Model.Name
+			return Fighting
+		end
+	end
+	Self:StopFollowing()
+	Self.Target = nil
+	-- Room clear: take the way on (doors, portals, then stairs), nearest first.
+	for Index, Mode in {"work", "down"} do
+		local Prompt, At = Self:DgChoose(Root, Mode, 450)
+		if Prompt and At then
+			Self:DgInteract(Root, Prompt, At, Mode == "down" and "stairs" or "next room")
+			return nil
+		end
+	end
+	Self.Status = "Auto Abyss: room clear, looking for the way on"
+	return nil
+end
+
 function Suite.DungeonTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
 	local Now = os.clock()
@@ -5782,7 +5772,6 @@ function Suite.Tick(Self)
 	Self:UnionStep(Root, Humanoid)
 	Self:RushWindowStep()
 	Self:ShopStep()
-	Self:RecordFlush()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -5806,7 +5795,7 @@ function Suite.Tick(Self)
 		Self.SettleUntil = os.clock() + 2.5
 	end
 	Self.WasWarping = Warping
-	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter) or Self.Mode == "Dungeon")
+	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter) or Self.Mode == "Dungeon" or Self.Mode == "Abyss")
 	local Reason
 	if GuiService.MenuIsOpen then
 		Reason = "Roblox menu is open"
@@ -5825,7 +5814,7 @@ function Suite.Tick(Self)
 	end
 	Self.Paused = Reason ~= nil
 	Self.PauseReason = Reason
-	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon") and Self.Flags.Farm) then
+	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon" or Self.Mode == "Abyss") and Self.Flags.Farm) then
 		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
 			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
 				Self.Paused = true
@@ -5931,7 +5920,7 @@ function Suite.Tick(Self)
 	end
 	local Target
 	Self.Debug = nil
-	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon")
+	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon" or Self.Mode == "Abyss")
 	if Self.Flags.Farm then
 		if Self.Mode == "Mobs" then
 			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
@@ -5947,6 +5936,8 @@ function Suite.Tick(Self)
 			Target = Self:RaidTick(Profile, AttackProfile)
 		elseif Self.Mode == "Dungeon" then
 			Target = Self:DungeonTick(Profile, AttackProfile)
+		elseif Self.Mode == "Abyss" then
+			Target = Self:AbyssTick(Profile, AttackProfile)
 		else
 			Target = Self:FarmTick(Profile, AttackProfile)
 		end
@@ -6841,24 +6832,6 @@ do
 				Suite:DebugStop()
 			end
 		end)
-		Controls.Recorder = Toggle(Home, "Long-run recorder (saves a whole dungeon run, skips combat noise)", false, function(Value)
-			if Value then
-				Suite:RecordStart()
-				Suite:Notify("Recorder", "Recording. Play the whole run, then use Copy next recorded part.", 6, "success")
-			else
-				Suite:RecordStop()
-			end
-		end)
-		Button(Home, "Copy next recorded part (press again for the next)", function()
-			Suite:RecordCopy()
-		end, "Copy")
-		Button(Home, "Restart recorded copy from the beginning", function()
-			Suite.RecCopyAt = 1
-		end, "Reset")
-		Button(Home, "Clear the recording", function()
-			Suite.RecAll = {}
-			Suite.RecCopyAt = 1
-		end, "Clear")
 		Button(Home, "Copy debug log", function()
 			Suite:SpyCopy()
 		end, "Copy")
@@ -7111,6 +7084,10 @@ do
 		Note(Rush, "Auto enter: walks to the Gauntlet Spire door, holds the prompt, climbs the highest unlocked chapter (the Summit), kills the boss, and starts again once the game sends you out. Turn it off to use the old mode that only attacks a boss when you are already inside.", 86)
 		Note(Rush, "Old mode: only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
 		-- Auto Raid
+		Suite.Switches.Abyss = Toggle(Dungeon, "Auto Abyss: after you enter, kill the room, pick a random card, go to the next room", Suite.Flags.Farm and Suite.Mode == "Abyss", function(Value)
+			Suite:Activate("Abyss", Value)
+		end)
+		Note(Dungeon, "Auto Abyss: enter the dungeon yourself, then turn it on. It kills every enemy, presses a random card when cards show up, and uses doors, portals and stairs to reach the next room. It never presses leave or exit. Turn on the Debug log to see each step (lines start with abyss:).", 86)
 		Suite.Switches.Dungeon = Toggle(Dungeon, "Auto Dungeon: Starless Well (enter, clear, loot, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
 			Suite:Activate("Dungeon", Value)
 		end)
