@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-11.78",
+	Version = "2026-12-12.79",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5377,54 +5377,6 @@ function Suite.AbyssCard(Self)
 	return true
 end
 
-local RomanValues = {I = 1, II = 2, III = 3, IV = 4, V = 5, VI = 6, VII = 7, VIII = 8, IX = 9, X = 10}
-
--- Roman numeral on a prompt or the object it belongs to (brazier "II" ...), or nil.
-local function PromptNumeral(Prompt)
-	local Texts = {Prompt.ObjectText, Prompt.ActionText}
-	local Parent = Prompt.Parent
-	for Level = 1, 3 do
-		if not Parent or Parent == workspace then
-			break
-		end
-		table.insert(Texts, Parent.Name)
-		Parent = Parent.Parent
-	end
-	for Index, Text in Texts do
-		for Token in string.gmatch(tostring(Text), "%f[%w]([IVX]+)%f[%W]") do
-			if RomanValues[Token] then
-				return RomanValues[Token]
-			end
-		end
-	end
-	return nil
-end
-
--- "Light the braziers in order: I, II, III... (1/4)": press the brazier whose numeral is next.
-function Suite.AbyssBrazier(Self, Root)
-	local Goal = tostring(Player:GetAttribute("AbyssGoal") or "")
-	if not string.find(string.lower(Goal), "brazier", 1, true) then
-		return false
-	end
-	local Done = tonumber(string.match(Goal, "%((%d+)/%d+%)")) or 0
-	local Best, BestAt
-	for Index, Prompt in Self:DgPrompts() do
-		if Prompt.Parent and Prompt.Enabled and os.clock() - (Self.DgUsed[Prompt] or -1000) > 6 then
-			local Text = string.lower(Prompt.ActionText .. " " .. Prompt.ObjectText .. " " .. (Prompt.Parent and Prompt.Parent.Name or ""))
-			local Numeral = PromptNumeral(Prompt)
-			if Numeral == Done + 1 and (string.find(Text, "light", 1, true) or string.find(Text, "brazier", 1, true) or string.find(Text, "fire", 1, true) or string.find(Text, "flame", 1, true)) then
-				Best, BestAt = Prompt, PromptPosition(Prompt)
-				break
-			end
-		end
-	end
-	if Best and BestAt then
-		Self:DgInteract(Root, Best, BestAt, "brazier " .. (Done + 1))
-		return true
-	end
-	return false
-end
-
 -- After the floor is clear the exit door opens and you just walk through it. Look for door-like parts,
 -- skip the one we came in by, and walk to the nearest one that we have not tried yet on this floor.
 local AbyssDoorWords = {"door", "gate", "portal", "exit", "archway", "doorway"}
@@ -5487,12 +5439,18 @@ function Suite.AbyssGoDoor(Self, Root)
 	end
 	local Goal = Self.AbyssDoorGoal
 	local Flat = Vector3.new(Goal.X - Root.Position.X, 0, Goal.Z - Root.Position.Z).Magnitude
-	if Flat > 6 and Now - Self.AbyssDoorSince < 25 then
+	if Flat > 9 and Now - Self.AbyssDoorSince < 25 then
 		if Now >= (Self.AbyssNextTravel or 0) then
-			Self.AbyssNextTravel = Now + 1
-			Self:Travel(Goal, true)
+			Self.AbyssNextTravel = Now + 0.5
+			-- Stay at floor level and aim a little past the door, so we go through it instead of landing on top of it.
+			local Floor = Self:Ground(Root.Position)
+			local Level = Floor and Floor.Y or Root.Position.Y
+			local Way = Vector3.new(Goal.X - Root.Position.X, 0, Goal.Z - Root.Position.Z)
+			local Reach = math.min(Way.Magnitude + 6, 100)
+			local Aim = Way.Magnitude > 0.01 and Way.Unit or Vector3.new(0, 0, -1)
+			Self:MoveTo(Vector3.new(Root.Position.X + Aim.X * Reach, Level, Root.Position.Z + Aim.Z * Reach))
 		end
-		Self.Status = "Auto Abyss: walking to the next door"
+		Self.Status = "Auto Abyss: walking through the next door"
 		return true
 	end
 	Self.AbyssDoorArrived = Self.AbyssDoorArrived or Now
@@ -5503,126 +5461,6 @@ function Suite.AbyssGoDoor(Self, Root)
 	end
 	Self.Status = "Auto Abyss: at the door, waiting for the next floor"
 	return true
-end
-
--- Nearest model or part whose name contains the word (the circle, the wisp), not counting enemies or you.
-function Suite.AbyssFind(Self, Word, Root)
-	Self.AbyssFound = Self.AbyssFound or {}
-	local Entry = Self.AbyssFound[Word]
-	local Now = os.clock()
-	if Entry and Now < Entry.Expires then
-		return Entry.Position
-	end
-	local Skip = {}
-	for Index, Name in {"Enemies", "NPCs", "Townsfolk", "RegionNPCs", "ClientFX", "Familiars"} do
-		Skip[#Skip + 1] = workspace:FindFirstChild(Name)
-	end
-	local Best, Cost
-	for Index, Object in workspace:GetDescendants() do
-		if (Object:IsA("Model") or Object:IsA("BasePart")) and string.find(string.lower(Object.Name), Word, 1, true) then
-			local Blocked = Player.Character ~= nil and Object:IsDescendantOf(Player.Character)
-			for Place, Folder in Skip do
-				if Folder and Object:IsDescendantOf(Folder) then
-					Blocked = true
-				end
-			end
-			if not Blocked then
-				local At
-				if Object:IsA("BasePart") then
-					At = Object.Position
-				else
-					local Ok, Pivot = pcall(Object.GetPivot, Object)
-					At = Ok and Pivot.Position or nil
-				end
-				if At then
-					local Distance = (At - Root.Position).Magnitude
-					if not Cost or Distance < Cost then
-						Best, Cost = At, Distance
-					end
-				end
-			end
-		end
-	end
-	Self.AbyssFound[Word] = {Position = Best, Expires = Now + (Word == "wisp" and 0.8 or 3)}
-	return Best
-end
-
--- "Stand in the circle to hold it!": stand in the circle, and kill the foes that come into it.
-function Suite.AbyssCircle(Self, Root, AttackProfile)
-	local Spot = Self:AbyssFind("circle", Root)
-	if not Spot then
-		return false
-	end
-	local Flat = Vector3.new(Spot.X - Root.Position.X, 0, Spot.Z - Root.Position.Z).Magnitude
-	if Flat > 6 then
-		Self.Status = "Auto Abyss: going to the circle"
-		if os.clock() >= (Self.AbyssNextTravel or 0) then
-			Self.AbyssNextTravel = os.clock() + 1
-			Self:Travel(Spot, true)
-		end
-		return true
-	end
-	local Record = Self:FindAnyEnemy(Spot, 45, true)
-	if Record then
-		local Fighting = Self:DgFight(AttackProfile, Record)
-		if Fighting then
-			Self.Status = "Auto Abyss: holding the circle, fighting " .. Record.Model.Name
-			return true, Fighting
-		end
-	end
-	Self.Status = "Auto Abyss: holding the circle"
-	return true
-end
-
--- "Escort the lantern wisp to the far door": stay close to the wisp so it moves, kill what attacks it.
-function Suite.AbyssWisp(Self, Root, AttackProfile)
-	local Spot = Self:AbyssFind("wisp", Root)
-	if not Spot then
-		return false
-	end
-	local Distance = (Spot - Root.Position).Magnitude
-	if Distance > 20 then
-		Self.Status = "Auto Abyss: catching up with the wisp"
-		if os.clock() >= (Self.AbyssNextTravel or 0) then
-			Self.AbyssNextTravel = os.clock() + 0.6
-			Self:Travel(Spot, true)
-		end
-		return true
-	end
-	local Record = Self:FindAnyEnemy(Spot, 45, true)
-	if Record then
-		local Fighting = Self:DgFight(AttackProfile, Record)
-		if Fighting then
-			Self.Status = "Auto Abyss: guarding the wisp, fighting " .. Record.Model.Name
-			return true, Fighting
-		end
-	end
-	Self.Status = "Auto Abyss: staying with the wisp"
-	return true
-end
-
--- "Pull every lever before the time runs out (3/4)": go to each lever prompt, nearest first.
-function Suite.AbyssLever(Self, Root)
-	local Best, BestAt, Cost
-	for Index, Prompt in Self:DgPrompts() do
-		if Prompt.Parent and Prompt.Enabled and os.clock() - (Self.DgUsed[Prompt] or -1000) > 8 then
-			local Text = string.lower(Prompt.ActionText .. " " .. Prompt.ObjectText .. " " .. Prompt.Parent.Name)
-			if string.find(Text, "lever", 1, true) or string.find(Text, "pull", 1, true) then
-				local At = PromptPosition(Prompt)
-				if At then
-					local Distance = (At - Root.Position).Magnitude
-					if not Cost or Distance < Cost then
-						Best, BestAt, Cost = Prompt, At, Distance
-					end
-				end
-			end
-		end
-	end
-	if Best then
-		Self:DgInteract(Root, Best, BestAt, "lever")
-		return true
-	end
-	return false
 end
 
 function Suite.AbyssTick(Self, Profile, AttackProfile)
@@ -5662,28 +5500,21 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 		return nil
 	end
 	local Left = tonumber(Player:GetAttribute("AbyssLeft")) or 0
-	-- Puzzle floors: the goal text says what to do.
-	local Goal = string.lower(tostring(Player:GetAttribute("AbyssGoal") or ""))
-	if Goal ~= Self.AbyssGoalSeen then
-		Self.AbyssGoalSeen = Goal
-		Self:DebugLog("abyss: goal " .. Goal)
-	end
+	-- Challenge floors (circle, wisp, levers, braziers ...) set AbyssGoal. They are done by hand: do nothing
+	-- until the goal is gone again, then carry on with the card and the door.
+	local Goal = tostring(Player:GetAttribute("AbyssGoal") or "")
 	if Goal ~= "" then
-		local Handled, Fighting
-		if string.find(Goal, "lever", 1, true) then
-			Handled = Self:AbyssLever(Root)
-		elseif string.find(Goal, "brazier", 1, true) then
-			Handled = Self:AbyssBrazier(Root)
-		elseif string.find(Goal, "circle", 1, true) then
-			Handled, Fighting = Self:AbyssCircle(Root, AttackProfile)
-		elseif string.find(Goal, "wisp", 1, true) then
-			Handled, Fighting = Self:AbyssWisp(Root, AttackProfile)
+		if Goal ~= Self.AbyssGoalSeen then
+			Self.AbyssGoalSeen = Goal
+			Self:DebugLog("abyss: challenge floor, waiting for you: " .. Goal)
 		end
-		if Handled then
-			Self.AbyssIdleSince = nil
-			return Fighting
-		end
+		Self:StopFollowing()
+		Self.Target = nil
+		Self.AbyssIdleSince = nil
+		Self.Status = "Auto Abyss: challenge floor, finish it yourself (" .. string.sub(Goal, 1, 40) .. ")"
+		return nil
 	end
+	Self.AbyssGoalSeen = nil
 	local Record = Self:DgEnemy(Root)
 	if Record then
 		Self.AbyssIdleSince = nil
@@ -5695,9 +5526,6 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 	end
 	Self:StopFollowing()
 	Self.Target = nil
-	if Self:AbyssBrazier(Root) then
-		return nil
-	end
 	-- Floor clear: take the way on (doors, portals, then stairs), nearest first.
 	for Index, Mode in {"work", "down"} do
 		local Prompt, At = Self:DgChoose(Root, Mode, 450)
