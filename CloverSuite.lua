@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-12.79",
+	Version = "2026-12-12.80",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5379,10 +5379,13 @@ end
 
 -- After the floor is clear the exit door opens and you just walk through it. Look for door-like parts,
 -- skip the one we came in by, and walk to the nearest one that we have not tried yet on this floor.
-local AbyssDoorWords = {"door", "gate", "portal", "exit", "archway", "doorway"}
+local AbyssDoorWords = {"door", "gate", "portal", "exit", "archway", "doorway", "stair", "descend"}
 
 function Suite.AbyssGoDoor(Self, Root)
 	local Now = os.clock()
+	if not Self.AbyssDoorGoal and #Self.AbyssVisited >= 3 then
+		return false -- three tries on this floor did not work: stop moving around and wait
+	end
 	if not Self.AbyssDoorGoal then
 		if not Self.AbyssDoorCache or Now >= (Self.AbyssDoorExpires or 0) then
 			Self.AbyssDoorExpires = Now + 2
@@ -5424,7 +5427,8 @@ function Suite.AbyssGoDoor(Self, Root)
 						Tried = true
 					end
 				end
-				if not Behind and not Tried and Distance < 700 and (not Cost or Distance < Cost) then
+				-- Only doors in or next to this room (a far one is outside it, and the game throws you out of the dungeon).
+				if not Behind and not Tried and Distance < 160 and (not Cost or Distance < Cost) then
 					Best, Cost = Part, Distance
 				end
 			end
@@ -5446,7 +5450,7 @@ function Suite.AbyssGoDoor(Self, Root)
 			local Floor = Self:Ground(Root.Position)
 			local Level = Floor and Floor.Y or Root.Position.Y
 			local Way = Vector3.new(Goal.X - Root.Position.X, 0, Goal.Z - Root.Position.Z)
-			local Reach = math.min(Way.Magnitude + 6, 100)
+			local Reach = math.min(Way.Magnitude + 6, 60)
 			local Aim = Way.Magnitude > 0.01 and Way.Unit or Vector3.new(0, 0, -1)
 			Self:MoveTo(Vector3.new(Root.Position.X + Aim.X * Reach, Level, Root.Position.Z + Aim.Z * Reach))
 		end
@@ -5555,6 +5559,18 @@ function Suite.AbyssTick(Self, Profile, AttackProfile)
 					end
 				end
 			end
+		end
+		local Near = {}
+		local Seen = {}
+		for Index, Part in workspace:GetPartBoundsInRadius(Root.Position, 70) do
+			local Key = Part.Name .. "/" .. Part.ClassName
+			if not Seen[Key] and #Near < 25 and not (Player.Character and Part:IsDescendantOf(Player.Character)) then
+				Seen[Key] = true
+				table.insert(Near, string.format("%s (%s) %.0f studs, size %.0fx%.0fx%.0f, collide %s, transp %.1f", Part:GetFullName(), Part.ClassName, (Part.Position - Root.Position).Magnitude, Part.Size.X, Part.Size.Y, Part.Size.Z, tostring(Part.CanCollide), Part.Transparency))
+			end
+		end
+		for Index, Line in Near do
+			Self:DebugLog("abyss: near " .. Line)
 		end
 		local Gui = Player:FindFirstChildOfClass("PlayerGui")
 		local Shown = 0
