@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-12.80",
+	Version = "2026-12-13.81",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3328,6 +3328,59 @@ function Suite.ConfigDelete(Self, Name)
 	return true
 end
 
+Suite.ConfigFlagKeys = {"Broom", "GroundFight", "RushSpend", "Potion", "Shop", "Union", "AutoAim", "RushEnter"}
+Suite.ConfigNumberKeys = {"FlyHeight", "SpamTime", "CrestCap", "PotionLow", "PotionStop", "AutoAimRange", "RaidDepth"}
+
+-- The config that is loaded by itself every time the script is executed.
+local DefaultConfigFile = "CloverAdventure/default_config.txt"
+
+function Suite.DefaultRead(Self)
+	if Self:ConfigPrepare() and type(isfile) == "function" then
+		local Has = pcall(isfile, DefaultConfigFile) and isfile(DefaultConfigFile)
+		if Has then
+			local Ok, Text = pcall(readfile, DefaultConfigFile)
+			if Ok then
+				return Self:ConfigName(Text)
+			end
+		end
+		return nil
+	end
+	return Environment.CloverDefaultConfig
+end
+
+function Suite.DefaultWrite(Self, Name)
+	Environment.CloverDefaultConfig = Name
+	if Self:ConfigPrepare() then
+		if Name then
+			pcall(writefile, DefaultConfigFile, Name)
+		elseif type(delfile) == "function" then
+			pcall(delfile, DefaultConfigFile)
+		end
+	end
+end
+
+function Suite.LoadDefaultConfig(Self)
+	local Name = Self:DefaultRead()
+	if not Name then
+		return
+	end
+	local Data = Self:ConfigRead(Name)
+	if not Data then
+		Self:Notify("Config", "The default config \"" .. Name .. "\" was not found.", 6, "warn")
+		return
+	end
+	local Ok, Failure = pcall(Self.ConfigApply, Self, Data)
+	Self.ConfigChoice = Name
+	if Self.Controls.ConfigList then
+		Self.Controls.ConfigList:SetCurrent(Name)
+	end
+	if Ok then
+		Self:Notify("Config", "Loaded your default config \"" .. Name .. "\".", 5, "success")
+	else
+		Self:Notify("Config", "Default config loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
+	end
+end
+
 function Suite.ConfigSnapshot(Self)
 	local Mobs, Bosses, RushIds = {}, {}, {}
 	for Id in Self.SelectedMobs do
@@ -3342,8 +3395,25 @@ function Suite.ConfigSnapshot(Self)
 	table.sort(Mobs)
 	table.sort(Bosses)
 	table.sort(RushIds)
+	local ShopIds = {}
+	for Id in Self.SelectedShop do
+		table.insert(ShopIds, Id)
+	end
+	table.sort(ShopIds)
+	local Extra = {}
+	for Index, Key in Self.ConfigFlagKeys do
+		Extra[Key] = Self.Flags[Key] == true
+	end
+	local Numbers = {}
+	for Index, Key in Self.ConfigNumberKeys do
+		Numbers[Key] = Self[Key]
+	end
 	return {
-		Version = 1,
+		Version = 2,
+		ExtraFlags = Extra,
+		ExtraNumbers = Numbers,
+		SmartWeapons = Self.SmartWeapons,
+		ShopItems = ShopIds,
 		Aura = Self.Flags.Aura,
 		IncludeBossQuests = Self.Flags.Bosses,
 		Slot = Self.Slot,
@@ -3410,6 +3480,36 @@ function Suite.ConfigApply(Self, Data)
 	end
 	if Data.ShowStatus ~= nil then
 		Controls.Overlay:Set(Data.ShowStatus == true)
+	end
+	if type(Data.ExtraFlags) == "table" then
+		for Index, Key in Self.ConfigFlagKeys do
+			if Data.ExtraFlags[Key] ~= nil and Controls[Key] then
+				Controls[Key]:Set(Data.ExtraFlags[Key] == true)
+			end
+		end
+	end
+	if type(Data.ExtraNumbers) == "table" then
+		for Index, Key in Self.ConfigNumberKeys do
+			if type(Data.ExtraNumbers[Key]) == "number" and Controls[Key] then
+				Controls[Key]:Set(Data.ExtraNumbers[Key])
+			end
+		end
+	end
+	if type(Data.SmartWeapons) == "string" and Controls.SmartWeapons then
+		Self.SmartWeapons = Data.SmartWeapons
+		Self.SmartChoice = nil
+		Controls.SmartWeapons:SetCurrent(Data.SmartWeapons)
+	end
+	table.clear(Self.SelectedShop)
+	if type(Data.ShopItems) == "table" then
+		for Position, Id in Data.ShopItems do
+			if type(Id) == "string" then
+				Self.SelectedShop[Id] = true
+			end
+		end
+	end
+	if Controls.ShopList then
+		Controls.ShopList:Refresh()
 	end
 	for Index, Pair in {{Self.SelectedMobs, Data.Mobs}, {Self.SelectedBosses, Data.Bosses}, {Self.SelectedRush, Data.Rush}} do
 		table.clear(Pair[1])
@@ -7465,8 +7565,9 @@ do
 		})
 		local function PublishConfigs()
 			local Items = {}
+			local Default = Suite:DefaultRead()
 			for Index, Name in Suite:ConfigNames() do
-				table.insert(Items, {Id = Name, Label = Name})
+				table.insert(Items, {Id = Name, Label = Name .. (Name == Default and "  (default)" or "")})
 			end
 			Controls.ConfigList:SetItems(Items)
 			local Found = false
@@ -7521,6 +7622,9 @@ do
 			end
 			if Name ~= Old then
 				Suite:ConfigDelete(Old)
+				if Suite:DefaultRead() == Old then
+					Suite:DefaultWrite(Name)
+				end
 			end
 			Suite.ConfigChoice = Name
 			PublishConfigs()
@@ -7544,6 +7648,21 @@ do
 				Suite:Notify("Config", "Loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
 			end
 		end, "Load")
+		Button(Settings, "Use selected config as the default (loads when the script starts)", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			Suite:DefaultWrite(Name)
+			PublishConfigs()
+			Suite:Notify("Config", "\"" .. Name .. "\" will load by itself every time you run the script.", 6, "success")
+		end, "Default")
+		Button(Settings, "Stop loading a default config", function()
+			Suite:DefaultWrite(nil)
+			PublishConfigs()
+			Suite:Notify("Config", "No default config. The script starts with its normal settings.", 5, "success")
+		end, "Clear")
 		local DeleteArmed = false
 		local DeleteButton
 		DeleteButton = Button(Settings, "Delete selected config", function()
@@ -7569,6 +7688,9 @@ do
 			DeleteButton.Text = "Delete"
 			DeleteButton.BackgroundColor3 = Theme.Pill
 			if Suite:ConfigDelete(Name) then
+				if Suite:DefaultRead() == Name then
+					Suite:DefaultWrite(nil)
+				end
 				Suite.ConfigChoice = nil
 				ConfigName:Set("")
 				PublishConfigs()
@@ -7714,6 +7836,10 @@ do
 		Suite:LoadKnownTargets()
 		Suite:LoadSkillButtons()
 		Suite:LoadRaidSettings()
+		-- A fresh run loads the default config. A re-run after a kingdom trip keeps the settings it carried over.
+		if not Preferences then
+			Suite:LoadDefaultConfig()
+		end
 		Select(Farm)
 		if Preferences and Preferences.Visible == false then
 			SetVisible(false)
