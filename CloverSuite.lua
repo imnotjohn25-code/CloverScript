@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-13.81",
+	Version = "2026-12-13.82",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3369,6 +3369,7 @@ function Suite.LoadDefaultConfig(Self)
 		Self:Notify("Config", "The default config \"" .. Name .. "\" was not found.", 6, "warn")
 		return
 	end
+	Self:DebugLog("config: loading the default config " .. Name)
 	local Ok, Failure = pcall(Self.ConfigApply, Self, Data)
 	Self.ConfigChoice = Name
 	if Self.Controls.ConfigList then
@@ -3481,24 +3482,47 @@ function Suite.ConfigApply(Self, Data)
 	if Data.ShowStatus ~= nil then
 		Controls.Overlay:Set(Data.ShowStatus == true)
 	end
+	-- The newer settings: each one on its own, so a problem with one never stops the rest.
 	if type(Data.ExtraFlags) == "table" then
 		for Index, Key in Self.ConfigFlagKeys do
-			if Data.ExtraFlags[Key] ~= nil and Controls[Key] then
-				Controls[Key]:Set(Data.ExtraFlags[Key] == true)
+			local Value = Data.ExtraFlags[Key]
+			if Value ~= nil then
+				local Ok, Why = pcall(function()
+					if Controls[Key] then
+						Controls[Key]:Set(Value == true)
+					end
+					if Self.Flags[Key] ~= (Value == true) then
+						Self:Set(Key, Value == true)
+					end
+				end)
+				if not Ok then
+					Self:DebugLog("config: could not set " .. Key .. ": " .. tostring(Why))
+				end
 			end
 		end
 	end
 	if type(Data.ExtraNumbers) == "table" then
 		for Index, Key in Self.ConfigNumberKeys do
-			if type(Data.ExtraNumbers[Key]) == "number" and Controls[Key] then
-				Controls[Key]:Set(Data.ExtraNumbers[Key])
+			local Value = Data.ExtraNumbers[Key]
+			if type(Value) == "number" then
+				local Ok, Why = pcall(function()
+					if Controls[Key] then
+						Controls[Key]:Set(Value)
+					end
+					Self[Key] = Value
+				end)
+				if not Ok then
+					Self:DebugLog("config: could not set " .. Key .. ": " .. tostring(Why))
+				end
 			end
 		end
 	end
-	if type(Data.SmartWeapons) == "string" and Controls.SmartWeapons then
+	if type(Data.SmartWeapons) == "string" then
 		Self.SmartWeapons = Data.SmartWeapons
 		Self.SmartChoice = nil
-		Controls.SmartWeapons:SetCurrent(Data.SmartWeapons)
+		pcall(function()
+			Controls.SmartWeapons:SetCurrent(Data.SmartWeapons)
+		end)
 	end
 	table.clear(Self.SelectedShop)
 	if type(Data.ShopItems) == "table" then
@@ -3889,7 +3913,7 @@ function Suite.QueueReload(Self)
 	if not (Ok and Exists) then
 		return false, "CloverSuite.lua was not found in your executor's workspace folder"
 	end
-	local Queued = pcall(queue_on_teleport, 'task.wait(6) loadstring(readfile("CloverSuite.lua"))()')
+	local Queued = pcall(queue_on_teleport, 'getgenv().CloverKeepSettings = true task.wait(6) loadstring(readfile("CloverSuite.lua"))()')
 	return Queued, Queued and "queued" or "queue_on_teleport failed"
 end
 
@@ -7837,7 +7861,9 @@ do
 		Suite:LoadSkillButtons()
 		Suite:LoadRaidSettings()
 		-- A fresh run loads the default config. A re-run after a kingdom trip keeps the settings it carried over.
-		if not Preferences then
+		local Keep = Environment.CloverKeepSettings
+		Environment.CloverKeepSettings = nil
+		if not Keep then
 			Suite:LoadDefaultConfig()
 		end
 		Select(Farm)
