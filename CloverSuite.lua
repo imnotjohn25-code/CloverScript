@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.84",
+	Version = "2026-12-15.83",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -760,28 +760,6 @@ function Suite.Destroy(Self)
 	end
 end
 
-function Suite.FindNearestPlayerAim(Self, Origin, Range)
-	local BestPos, BestDist
-	local MyChar = Player.Character
-	for _, Other in Players:GetPlayers() do
-		if Other ~= Player then
-			local Char = Other.Character
-			if Char and Char ~= MyChar and Char:IsDescendantOf(workspace) then
-				local Root = Char:FindFirstChild("HumanoidRootPart")
-				local Hum = Char:FindFirstChildOfClass("Humanoid")
-				if Root and Root:IsA("BasePart") and Hum and Hum.Health > 0 and not Char:FindFirstChildOfClass("ForceField") then
-					local Dist = (Root.Position - Origin).Magnitude
-					if Dist <= Range and (not BestDist or Dist < BestDist) then
-						BestDist = Dist
-						BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-					end
-				end
-			end
-		end
-	end
-	return BestPos
-end
-
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
 		return
@@ -868,12 +846,28 @@ function Suite.LoadNative(Self)
 					Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				end
 				Self.LooseEnemies = Loose
+				local BestPos
+				local BestDist = Range
 				if Record and Record.Root and Record.Root.Parent then
-					return Record.Root.Position + Vector3.new(0, 0.6, 0)
+					BestPos = Record.Root.Position + Vector3.new(0, 0.6, 0)
+					BestDist = (Record.Root.Position - Root.Position).Magnitude
 				end
-				local PlayerAim = Self:FindNearestPlayerAim(Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
+				for Index, Other in Players:GetPlayers() do
+					if Other ~= Player then
+						local Char = Other.Character
+						local OtherRoot = Char and Char:FindFirstChild("HumanoidRootPart")
+						local OtherHum = Char and Char:FindFirstChildOfClass("Humanoid")
+						if OtherRoot and OtherHum and OtherHum.Health > 0 and not Char:FindFirstChildOfClass("ForceField") then
+							local Dist = (OtherRoot.Position - Root.Position).Magnitude
+							if Dist <= BestDist then
+								BestDist = Dist
+								BestPos = OtherRoot.Position + Vector3.new(0, 0.6, 0)
+							end
+						end
+					end
+				end
+				if BestPos then
+					return BestPos
 				end
 			end
 		end
@@ -2139,7 +2133,8 @@ function Suite.ScanDungeon(Self)
 			Add(Model.Name .. " [" .. tostring(Record.Id) .. "]")
 		end
 	end
-	local Report = table.concat(Lines, "\n")
+	local Report = table.concat(Lines, "
+")
 	print(Report)
 	local Clip = setclipboard or toclipboard
 	local Copied = false
@@ -2285,7 +2280,8 @@ function Suite.SpyStart(Self)
 	end))
 	local Hooked = Self:SpyHook()
 	Self:SpyAdd("spy started" .. (Hooked and "" or " (this executor cannot log what the game sends, only what it receives)"))
-	Self:Notify("Spy", "Recording. Now enter The Starless Well the normal way, clear a room, then press Copy spy log." .. (Hooked and "" or "\nOutgoing calls cannot be logged here."), 9, Hooked and "success" or "warn")
+	Self:Notify("Spy", "Recording. Now enter The Starless Well the normal way, clear a room, then press Copy spy log." .. (Hooked and "" or "
+Outgoing calls cannot be logged here."), 9, Hooked and "success" or "warn")
 end
 
 function Suite.SpyStop(Self)
@@ -2310,7 +2306,8 @@ function Suite.SpyCopy(Self)
 		end
 		table.insert(Picked, 1, Log[Index])
 	end
-	local Text = table.concat(Picked, "\n")
+	local Text = table.concat(Picked, "
+")
 	print(Text)
 	local Clip = setclipboard or toclipboard
 	local Copied = false
@@ -2318,7 +2315,8 @@ function Suite.SpyCopy(Self)
 		Copied = pcall(Clip, Text)
 	end
 	if Self:ConfigPrepare() then
-		pcall(writefile, "CloverAdventure/spy_log.txt", table.concat(Log, "\n"))
+		pcall(writefile, "CloverAdventure/spy_log.txt", table.concat(Log, "
+"))
 	end
 	Self:Notify("Spy", (Copied and "Last part of the log copied. Paste it into the chat." or "Log printed to the console (full copy in CloverAdventure/spy_log.txt).") .. " " .. #Picked .. " of " .. #Log .. " lines.", 8, "success")
 end
@@ -2378,7 +2376,8 @@ function Suite.ShowHints(Self)
 		Self:Notify("Hints", "No hint text found on screen. Stand inside the dungeon while a hint is showing, then try again.", 7, "warn")
 		return
 	end
-	Self:Notify("Hints", table.concat(Hints, "\n"), 12, "success")
+	Self:Notify("Hints", table.concat(Hints, "
+"), 12, "success")
 end
 
 -- Finds a named object (a chasm, an altar ...) that a hint talks about.
@@ -2850,7 +2849,8 @@ function Suite.RefreshNow(Self)
 	for Model in Self.Enemies do
 		Loaded += 1
 	end
-	Self:Notify("Refresh", string.format("This kingdom: %d mobs | %d bosses | enemies loaded around you: %d%s", Mobs, Bosses, Loaded, Self.TargetsStatus and ("\n" .. Self.TargetsStatus) or ""), 7, Loaded > 0 and "success" or "warn")
+	Self:Notify("Refresh", string.format("This kingdom: %d mobs | %d bosses | enemies loaded around you: %d%s", Mobs, Bosses, Loaded, Self.TargetsStatus and ("
+" .. Self.TargetsStatus) or ""), 7, Loaded > 0 and "success" or "warn")
 end
 
 function Suite.ListLoaded(Self)
@@ -2879,7 +2879,9 @@ function Suite.ListLoaded(Self)
 		Self:Notify("Enemies", "No enemies are loaded around you. Walk closer to some, then try again.", 7, "warn")
 		return
 	end
-	Self:Notify("Enemies", Count .. " loaded (full list printed to the console):\n" .. table.concat(Lines, "\n"), 12, "success")
+	Self:Notify("Enemies", Count .. " loaded (full list printed to the console):
+" .. table.concat(Lines, "
+"), 12, "success")
 end
 
 function Suite.AddInfo(Self, Id, Info)
@@ -3304,7 +3306,7 @@ function Suite.ConfigNames(Self)
 		local Ok, Files = pcall(listfiles, ConfigDirectory)
 		if Ok and type(Files) == "table" then
 			for Index, Path in Files do
-				local Name = string.match(tostring(Path), "([^/\\]+)%.json$")
+				local Name = string.match(tostring(Path), "([^/\]+)%.json$")
 				if Name then
 					table.insert(Names, Name)
 				end
@@ -3394,7 +3396,7 @@ function Suite.LoadDefaultConfig(Self)
 	end
 	local Data = Self:ConfigRead(Name)
 	if not Data then
-		Self:Notify("Config", "The default config \"" .. Name .. "\" was not found.", 6, "warn")
+		Self:Notify("Config", "The default config "" .. Name .. "" was not found.", 6, "warn")
 		return
 	end
 	Self:DebugLog("config: loading the default config " .. Name)
@@ -3404,7 +3406,7 @@ function Suite.LoadDefaultConfig(Self)
 		Self.Controls.ConfigList:SetCurrent(Name)
 	end
 	if Ok then
-		Self:Notify("Config", "Loaded your default config \"" .. Name .. "\".", 5, "success")
+		Self:Notify("Config", "Loaded your default config "" .. Name .. "".", 5, "success")
 	else
 		Self:Notify("Config", "Default config loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
 	end
@@ -3703,7 +3705,11 @@ function Suite.UpdateStatus(Self)
 	Label.Visible = Self.OverlayEnabled and (Self.Flags.Farm or Self.Flags.Aura or Self.Flags.Chests or not Self.NativeReady)
 	if Label.Visible then
 		local Names = {Mobs = "Auto Farm", Bosses = "Auto World Boss", BossRush = "Boss Rush", Raid = "Auto Raid", Dungeon = "Auto Dungeon", Quest = "Auto Quest"}
-		local Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "\n") or "") .. tostring(Self.Status) .. "\n" .. tostring(Self.CombatStatus) .. (Self.Debug and ("\n" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("\n%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
+		local Text = (Self.Flags.Farm and (tostring(Names[Self.Mode]) .. "
+") or "") .. tostring(Self.Status) .. "
+" .. tostring(Self.CombatStatus) .. (Self.Debug and ("
+" .. Self.Debug) or "") .. ((Self.NativeReady and (Self.Flags.Skills or Self.Flags.SmartSwitch)) and string.format("
+%s | ready skills %d/%d", tostring(Self.Native.State.slot), Self:ReadySkills(Self.Native.State.slot), #SkillKeys) or "")
 		if Label.Text ~= Text then
 			Label.Text = Text
 		end
@@ -4072,7 +4078,8 @@ function Suite.GoKingdom(Self, Kingdom)
 			return
 		end
 		if Done then
-			Self:Notify("Kingdom", "Travelling to the " .. Kingdom .. " Kingdom." .. (Reloaded and " The script will start again by itself after you arrive." or ("\nNo auto re-run: " .. tostring(Why) .. ".")), 8, "success")
+			Self:Notify("Kingdom", "Travelling to the " .. Kingdom .. " Kingdom." .. (Reloaded and " The script will start again by itself after you arrive." or ("
+No auto re-run: " .. tostring(Why) .. ".")), 8, "success")
 		else
 			Self:Notify("Kingdom", "The game did not start the trip. Stand next to a Border Envoy and try again, or send me the debug log.", 8, "warn")
 		end
@@ -4153,7 +4160,8 @@ function Suite.PrintTravelData(Self)
 			Add("rs attr " .. Key .. " = " .. tostring(Value))
 		end
 	end
-	local Report = table.concat(Lines, "\n")
+	local Report = table.concat(Lines, "
+")
 	print(Report)
 	local Clip = setclipboard or toclipboard
 	local Copied = false
@@ -4176,7 +4184,7 @@ function Suite.PrintButtons(Self)
 				local Child = Object:FindFirstChildWhichIsA("TextLabel", true)
 				Text = Child and Child.Text or ""
 			end
-			table.insert(Lines, string.format("[button] text=\"%s\" name=%s path=%s", tostring(Text), Object.Name, Object:GetFullName()))
+			table.insert(Lines, string.format("[button] text="%s" name=%s path=%s", tostring(Text), Object.Name, Object:GetFullName()))
 		end
 	end
 	for Index, Line in Lines do
@@ -4186,7 +4194,9 @@ function Suite.PrintButtons(Self)
 	for Index = 1, math.min(8, #Lines) do
 		table.insert(Preview, string.sub(Lines[Index], 1, 100))
 	end
-	Self:Notify("Visible buttons", #Lines .. " buttons (full list printed to the console, F9):\n" .. table.concat(Preview, "\n"), 12, "success")
+	Self:Notify("Visible buttons", #Lines .. " buttons (full list printed to the console, F9):
+" .. table.concat(Preview, "
+"), 12, "success")
 end
 
 -- Fights every enemy that is loaded (minions first, the boss last).
@@ -6130,1580 +6140,1828 @@ function Suite.UnionStep(Self, Root, Humanoid)
 			return
 		end
 	end
-	local State = Self.Native.State
-	local Previous = State.slot
-	local DevilSlot
-	for Index, Name in {"Devil", "Demon", "Union", "Spirit", "Beast"} do
-		if pcall(State.selectSlot, Name) or State.slot == Name then
-			DevilSlot = Name
-			break
-		end
-	end
-	if not DevilSlot then
-		for Key, Value in pairs(State) do
-			if type(Value) == "string" and string.find(string.lower(Value), "devil", 1, true) then
-				DevilSlot = Value
-				break
-			end
-		end
-	end
+	Self.UnionForceAt = nil
 	Self.UnionRunning = true
+	Self.UnionNext = Now + 15
 	task.spawn(function()
-		local Ok, Err = pcall(function()
-			if DevilSlot and State.slot ~= DevilSlot then
-				pcall(Self.Native.Combat.selectSlot, DevilSlot)
-				local WaitUntil = os.clock() + 1.2
-				while os.clock() < WaitUntil and not Self.Dead and State.slot ~= DevilSlot do
-					task.wait(0.1)
-				end
-			end
-			if Self.Dead or Player:GetAttribute("DevilForm") ~= nil then
-				return
-			end
-			local StartIndex = Self.UnionKeyIndex or 1
-			for Offset = 0, #UnionKeys - 1 do
-				local Index = (StartIndex + Offset - 1) % #UnionKeys + 1
-				local Key = UnionKeys[Index]
-				local Pressed, Detail = Self:UnionPress(Key)
-				if Pressed then
-					Self:DebugLog("union: pressed " .. Key .. " (" .. tostring(Detail) .. ")")
-					task.wait(0.6)
-					if Player:GetAttribute("DevilForm") ~= nil then
-						Self.UnionKeyIndex = Index % #UnionKeys + 1
-						Self:DebugLog("union: transformed with " .. Key)
-						break
-					end
-				end
-			end
-			if Player:GetAttribute("DevilForm") == nil then
-				local Left = tonumber(Player:GetAttribute("UnionReadyAt"))
-				local Wait = Left and (Left - workspace:GetServerTimeNow()) or 0
-				if Wait > 1 and Wait < 1500 then
-					Self.UnionNext = os.clock() + math.min(Wait + 0.5, 30)
-					Self.UnionCooldown = Wait
-				else
-					Self.UnionNext = os.clock() + 12
-					Self.UnionCooldown = nil
-				end
-			else
-				Self.UnionCooldown = nil
-			end
-		end)
+		local Previous = Self.Native.State.slot
+		local Ok, Result = pcall(Self.Native.Combat.selectSlot, "Devil")
 		if not Ok then
-			Self:DebugLog("union error: " .. tostring(Err))
+			Self.UnionRunning = false
+			Self.UnionNext = os.clock() + 30
+			Self:DebugLog("union: could not select the Devil slot: " .. tostring(Result))
+			return
 		end
-		if not Self.Dead and type(Previous) == "string" and Previous ~= "" and Previous ~= DevilSlot and State.slot ~= Previous then
+		task.wait(0.35)
+		local Selected = Self.Native.State.slot == "Devil"
+		local Pressed = {}
+		if Selected then
+			for Index, Key in UnionKeys do
+				if Self.Dead or not Self.Flags.Union or Player:GetAttribute("DevilForm") ~= nil then
+					break
+				end
+				local Hit, Label = Self:UnionPress(Key)
+				if Hit then
+					table.insert(Pressed, Key .. "(" .. tostring(Label) .. ")")
+					task.wait(0.28)
+				end
+			end
+		end
+		task.wait(0.25)
+		if not Self.Dead and type(Previous) == "string" and Previous ~= "Devil" then
 			pcall(Self.Native.Combat.selectSlot, Previous)
 		end
 		Self.UnionRunning = false
+		if Player:GetAttribute("DevilForm") ~= nil then
+			Self.UnionWasActive = true
+			Self:DebugLog("union: transformed into " .. tostring(Player:GetAttribute("DevilForm")) .. " after " .. table.concat(Pressed, ", "))
+		else
+			Self.UnionNext = os.clock() + 10
+			Self:DebugLog("union: did not transform (slot=" .. tostring(Self.Native.State.slot) .. ", pressed=" .. table.concat(Pressed, ",") .. ", UnionReadyAt=" .. tostring(Player:GetAttribute("UnionReadyAt")) .. ", server=" .. string.format("%.0f", workspace:GetServerTimeNow()) .. ")")
+		end
 	end)
+end
+
+-- Auto Quest (any unlocked city kill quest) -------------------------------
+function Suite.UnlockQuest(Self, Profile)
+	local Best
+	local CurrentRealm = Self.Native.Realm.current()
+	for Index, Quest in Self.Native.Quests.all do
+		local Definition = Self.Native.Enemies.get(Quest.enemy)
+		local Region = Self.Native.Regions.get(Quest.city)
+		local Realm = Region and Region.realm or Self.Native.World.getCity(Quest.city) and CurrentRealm
+		local Boss = Definition and Definition.boss == true
+		if Definition and Realm == CurrentRealm and Quest.minLevel <= Profile.level and (Self.Flags.Bosses or not Boss) and os.clock() >= (Self.QuestBlocked[Quest.id] or 0) then
+			if not Best or Quest.minLevel < Best.minLevel or Quest.minLevel == Best.minLevel and Quest.id < Best.id then
+				Best = Quest
+			end
+		end
+	end
+	return Best
+end
+
+function Suite.QuestTick(Self, Profile, AttackProfile)
+	local Active = Profile.quest
+	local Quest = Active and Self.Native.Quests.get(Active.id)
+	if Active and not Quest then
+		Self:StopFollowing()
+		Self.Status = "The active quest is not a supported city kill quest"
+		return nil
+	end
+	if not Active then
+		Quest = Self.PendingQuest and Self.PendingQuest.Quest or Self:UnlockQuest(Profile)
+		if Quest then
+			Self:QuestRequest(Quest, Profile)
+		else
+			Self.Status = "No eligible quest in this kingdom"
+			Self:StopFollowing()
+		end
+		return nil
+	end
+	Self.PendingQuest = nil
+	Self:CloseDialog()
+	if (Active.progress or 0) >= Quest.count then
+		Self:StopFollowing()
+		Self.Status = "Waiting for confirmed quest completion"
+		return nil
+	end
+	local Record = Self.Target
+	local Valid = Self:ValidEnemy(Record, Quest.enemy)
+	if not Valid or os.clock() >= (Self.NextTarget or 0) then
+		local Candidate = Self:FindEnemy(Self.Root, AttackProfile, Quest.enemy)
+		if not Valid or Candidate and (Candidate.Root.Position - Self.Root.Position).Magnitude + 8 < (Record.Root.Position - Self.Root.Position).Magnitude then
+			Record = Candidate
+		end
+		Self.Target = Record
+		Self.NextTarget = os.clock() + 0.4
+	end
+	if Record then
+		Self:RequestStream(Record.Root.Position)
+		if not Self:EnsureMotion() then
+			Self.Status = "Waiting for character movement control"
+			return nil
+		end
+		Self.Motion.Target = Record
+		Self.Motion.Profile = AttackProfile
+		Self:MotionStep()
+		Self.Status = string.format("Quest: %s (%d/%d)", Quest.enemy, Active.progress or 0, Quest.count)
+		return Record
+	end
+	if os.clock() < (Self.NextScout or 0) then
+		Self.Status = "Waiting for " .. Quest.enemy .. " to spawn"
+		return nil
+	end
+	local Zone = Self:GetZone(Quest)
+	if not Zone then
+		Self:StopFollowing()
+		Self.Status = "No spawn area available for " .. Quest.enemy
+		return nil
+	end
+	Self.Status = "Loading " .. Quest.enemy .. " spawn area"
+	if Self:Travel(Zone.Position) then
+		Self.ZoneVisits[Zone.Id] = os.clock() + 8
+		Self.NextScout = os.clock() + 1
+		Self.Status = "Waiting for " .. Quest.enemy .. " to spawn"
+	end
+	return nil
 end
 
 function Suite.Step(Self)
 	if Self.Dead then
 		return
 	end
-	Self:AntiAfkStep()
-	Self:PotionStep()
-	Self:ShopStep()
-	Self:LearnCheck()
-	Self:ButtonWatchStep()
-	Self:RushWindowStep()
-	Self:LoadNative()
 	Self:TrackWorld()
-	if not Self.NativeReady then
-		Self.Status = Self.NativeStatus
-		return
-	end
+	Self:LoadNative()
 	Self:HookRaid()
 	Self:HookRush()
 	Self:HookDungeon()
-	Self:LoadKnownTargets()
-	Self:LoadSkillButtons()
-	if not Self.DefaultLoaded then
-		Self.DefaultLoaded = true
-		pcall(Self.LoadDefaultConfig, Self)
-	end
+	Self:AntiAfkStep()
+	Self:ButtonWatchStep()
+	Self:RushWindowStep()
+	Self:ShopStep()
+	Self:PotionStep()
+	Self:LearnCheck()
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-	local Alive = Character ~= nil and Character.Parent ~= nil and Root ~= nil and Humanoid ~= nil and Humanoid.Health > 0
 	Self.Character = Character
 	Self.Root = Root
 	Self.Humanoid = Humanoid
-	if not Alive then
-		Self.WasAlive = false
+	if not Self.NativeReady then
 		Self:StopMotion(false)
-		Self.Target = nil
-		Self.PendingQuest = nil
-		Self.Watch = nil
-		Self.DepthOverride = nil
-		Self.FightRecord = nil
-		Self.Status = "Waiting for character"
+		Self.Status = Self.NativeStatus
+		Self.CombatStatus = "Waiting for native combat"
+		Self:UpdateStatus()
 		return
 	end
-	if not Self.WasAlive then
-		Self.WasAlive = true
-		Self.SettleUntil = os.clock() + 2
-	end
-	if os.clock() >= (Self.NextRefresh or 0) then
-		Self.NextRefresh = Self.TargetsPublished and (os.clock() + 10) or (os.clock() + 2)
+	if os.clock() >= (Self.NextTargetRefresh or 0) or Self.ForceScan then
+		Self.ForceScan = false
+		Self.NextTargetRefresh = os.clock() + 4
 		pcall(Self.RefreshTargets, Self)
 	end
 	local Profile = Self.Native.State.profile
-	if not Profile then
+	if not Profile or not Root or not Humanoid or Humanoid.Health <= 0 or not Character:IsDescendantOf(workspace) then
 		Self:StopMotion(false)
-		Self.Status = "Waiting for player profile"
+		Self.Status = "Waiting for live character and profile"
+		Self.CombatStatus = "Waiting for character"
+		Self:UpdateStatus()
+		return
+	end
+	Self.Paused = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Player:GetAttribute("Travelling") ~= nil or os.clock() < (Self.SettleUntil or 0)
+	if Player:GetAttribute("Warping") == true or Player:GetAttribute("Travelling") ~= nil then
+		Self.WarpSeenAt = os.clock()
+	end
+	if Self.Paused then
+		Self:CloseDialog()
+		if Self.Flags.Farm then
+			Self:EnsureMotion()
+			Self:StopFollowing()
+			Self.Status = "Paused while loading, warping, or in a menu"
+		else
+			Self:StopMotion(false)
+			Self.Status = "Automation off"
+		end
+		Self.CombatStatus = "Combat paused"
+		Self:UpdateStatus()
 		return
 	end
 	Self:UnionStep(Root, Humanoid)
-	local Now = os.clock()
-	local Busy = GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Character:GetAttribute("Possessed") == true or Player:GetAttribute("Travelling") ~= nil or Now < Self.SettleUntil
-	if Busy then
-		Self.Paused = true
-		Self.Target = nil
-		Self.PendingQuest = nil
-		Self.Watch = nil
-		Self.DepthOverride = nil
-		Self.FightRecord = nil
-		if Self.Motion then
-			Self.Motion.Target = nil
-			Self.Motion.Profile = nil
-			Self.Motion.Aim = nil
-			Self:MotionStep()
-		end
-		Self.Status = Player:GetAttribute("Travelling") ~= nil and "Travelling between kingdoms" or (Player:GetAttribute("Warping") == true and "Warping" or "Waiting for active gameplay")
+	local AttackProfile = Self:AttackProfile()
+	if not AttackProfile then
+		Self:StopFollowing()
+		Self.Status = Self.Flags.Farm and "Waiting for an equipped weapon" or "Automation off"
+		Self.CombatStatus = "No equipped weapon"
+		Self:UpdateStatus()
 		return
 	end
-	Self.Paused = false
-	local AttackProfile = Self:AttackProfile()
 	local Target
 	if Self.Flags.Farm then
-		if Self.Mode == "Bosses" then
-			Target = Self:BossTick(Profile, AttackProfile)
+		if Self.Mode == "Mobs" then
+			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
+		elseif Self.Mode == "Bosses" then
+			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedBosses, "bosses")
 		elseif Self.Mode == "BossRush" then
 			Target = Self:BossRushTick(Profile, AttackProfile)
 		elseif Self.Mode == "Raid" then
 			Target = Self:RaidTick(Profile, AttackProfile)
 		elseif Self.Mode == "Dungeon" then
 			Target = Self:DungeonTick(Profile, AttackProfile)
-		elseif Self.Mode == "Abyss" then
-			Target = Self:AbyssTick(Profile, AttackProfile)
 		elseif Self.Mode == "Quest" then
-			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedBosses, "bosses")
-		else
-			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
+			Target = Self:QuestTick(Profile, AttackProfile)
 		end
 	else
-		Self:StopMotion(true)
-		Self.Target = nil
-		Self.Watch = nil
-		Self.DepthOverride = nil
-		Self.FightRecord = nil
-		if Self.Flags.Chests then
-			Self:ChestTick(Root)
-			Self.Status = "Auto Chests active"
-		else
-			Self.Status = "Automation off"
-		end
+		Self:CancelWork()
+		Self.Status = "Automation off"
 	end
 	Self:DebugTick(Target)
-	if Target and AttackProfile then
-		Self:BossWatch(Target)
-		if Self:EnsureWeapon(Profile) then
-			Self:UseSkills(Target, Root, AttackProfile)
-			Self:Attack(Target, Root, AttackProfile)
-		end
-		return
+	if Self.Flags.Chests and not Self.Flags.Farm then
+		Self:ChestTick(Root)
 	end
-	Self.Watch = nil
-	Self.DepthOverride = nil
-	Self.FightRecord = nil
-	if Self.Flags.Aura and AttackProfile then
-		local Radius = Profile.Projectile and math.min(Profile.Range, Self.AutoAimRange) or (12 * AttackProfile.Reach)
-		local Nearby = Self:FindAnyEnemy(Root.Position, Radius, false)
-		if Nearby and Self:EnsureWeapon(Profile) then
-			Self:UseSkills(Nearby, Root, AttackProfile)
-			Self:Attack(Nearby, Root, AttackProfile)
-			return
+	if Self.Flags.Farm or Self.Flags.Aura then
+		local Ready = Self:EnsureWeapon(Profile)
+		if not Ready then
+			Self.CombatStatus = "Selecting weapon"
+		else
+			local CombatTarget = Target or (Self.Flags.Aura and Self:FindEnemy(Root, AttackProfile, nil) or nil)
+			if CombatTarget then
+				Self:BossWatch(CombatTarget)
+				Self:UseSkills(CombatTarget, Root, Profile)
+				Self:Attack(CombatTarget, Root, Profile)
+			else
+				Self.Watch = nil
+				Self.DepthOverride = nil
+				Self.CombatStatus = Self.Flags.Aura and "No enemy in native reach" or "Waiting for farm target"
+			end
 		end
-	end
-	if Self.Flags.Farm then
-		Self.CombatStatus = "Waiting for target"
-	elseif Self.Flags.Aura then
-		Self.CombatStatus = "Aura idle"
 	else
 		Self.CombatStatus = "Aura off"
 	end
+	Self:UpdateStatus()
 end
 
-local function BuildGui()
-	local CoreGui = game:GetService("CoreGui")
-	local TweenService = game:GetService("TweenService")
-	local Parent = CoreGui
-	pcall(function()
-		if gethui then
-			local Candidate = gethui()
-			if Candidate then
-				Parent = Candidate
-			end
-		end
-	end)
-	local Existing = Parent:FindFirstChild("CloverSuiteGui")
+local Theme = {
+	Window = Color3.fromRGB(16, 17, 22),
+	Bar = Color3.fromRGB(22, 24, 32),
+	Sidebar = Color3.fromRGB(19, 20, 27),
+	Card = Color3.fromRGB(23, 25, 33),
+	Control = Color3.fromRGB(30, 33, 44),
+	ControlHover = Color3.fromRGB(38, 42, 56),
+	ControlActive = Color3.fromRGB(48, 53, 70),
+	Border = Color3.fromRGB(54, 59, 78),
+	BorderSoft = Color3.fromRGB(36, 40, 54),
+	Text = Color3.fromRGB(240, 242, 248),
+	Muted = Color3.fromRGB(154, 161, 180),
+	Dim = Color3.fromRGB(108, 115, 134),
+	Accent = Color3.fromRGB(108, 136, 255),
+	AccentDark = Color3.fromRGB(64, 86, 188),
+	Success = Color3.fromRGB(68, 198, 130),
+	Warning = Color3.fromRGB(234, 179, 80),
+	Danger = Color3.fromRGB(224, 88, 96)
+}
+
+local function Make(Class, Properties, Parent)
+	local Object = Instance.new(Class)
+	for Key, Value in Properties do
+		Object[Key] = Value
+	end
+	if Parent then
+		Object.Parent = Parent
+	end
+	return Object
+end
+
+local function Corner(Parent, Radius)
+	return Make("UICorner", {CornerRadius = UDim.new(0, Radius or 8)}, Parent)
+end
+
+local function Stroke(Parent, Color, Transparency)
+	return Make("UIStroke", {Color = Color or Theme.Border, Thickness = 1, Transparency = Transparency or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, Parent)
+end
+
+local function Padding(Parent, Top, Right, Bottom, Left)
+	return Make("UIPadding", {
+		PaddingTop = UDim.new(0, Top or 0),
+		PaddingRight = UDim.new(0, Right or Top or 0),
+		PaddingBottom = UDim.new(0, Bottom or Top or 0),
+		PaddingLeft = UDim.new(0, Left or Right or Top or 0)
+	}, Parent)
+end
+
+local function List(Parent, Gap, Horizontal)
+	return Make("UIListLayout", {
+		Padding = UDim.new(0, Gap or 6),
+		FillDirection = Horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
+		SortOrder = Enum.SortOrder.LayoutOrder
+	}, Parent)
+end
+
+local function MountGui()
+	local Root = gethui and gethui()
+	if not Root then
+		local Success, Core = pcall(function()
+			return game:GetService("CoreGui")
+		end)
+		Root = Success and Core or Player:WaitForChild("PlayerGui")
+	end
+	local Existing = Root:FindFirstChild("CloverSuiteWindow")
 	if Existing then
 		Existing:Destroy()
 	end
-	local ScreenGui = Instance.new("ScreenGui")
-	ScreenGui.Name = "CloverSuiteGui"
-	ScreenGui.ResetOnSpawn = false
-	ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	ScreenGui.IgnoreGuiInset = true
-	ScreenGui.Parent = Parent
-
-	local Palette = {
-		Backdrop = Color3.fromRGB(16, 19, 25),
-		Surface = Color3.fromRGB(23, 27, 36),
-		SurfaceAlt = Color3.fromRGB(30, 35, 47),
-		SurfaceHover = Color3.fromRGB(36, 42, 56),
-		Border = Color3.fromRGB(45, 53, 70),
-		Accent = Color3.fromRGB(76, 175, 118),
-		AccentSoft = Color3.fromRGB(33, 66, 49),
-		Warn = Color3.fromRGB(224, 168, 66),
-		Danger = Color3.fromRGB(214, 88, 88),
-		Text = Color3.fromRGB(236, 240, 247),
-		Muted = Color3.fromRGB(142, 152, 171),
-		Track = Color3.fromRGB(44, 51, 66)
-	}
-
-	local function Corner(InstanceObject, Radius)
-		local Object = Instance.new("UICorner")
-		Object.CornerRadius = UDim.new(0, Radius)
-		Object.Parent = InstanceObject
-		return Object
+	local Gui = Make("ScreenGui", {Name = "CloverSuiteWindow", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1000})
+	if syn and syn.protect_gui then
+		pcall(syn.protect_gui, Gui)
 	end
+	Gui.Parent = Root
+	return Gui
+end
 
-	local function Stroke(InstanceObject, Color, Thickness)
-		local Object = Instance.new("UIStroke")
-		Object.Color = Color or Palette.Border
-		Object.Thickness = Thickness or 1
-		Object.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		Object.Parent = InstanceObject
-		return Object
+local Gui = MountGui()
+Suite.Gui = Gui
+
+local StatusLabel = Make("TextLabel", {
+	Name = "StatusOverlay",
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 14, 1, -14),
+	Size = UDim2.fromOffset(390, 88),
+	BackgroundColor3 = Theme.Window,
+	BackgroundTransparency = 0.08,
+	BorderSizePixel = 0,
+	Font = Enum.Font.GothamMedium,
+	TextColor3 = Theme.Text,
+	TextSize = 13,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	TextWrapped = true,
+	Visible = Suite.OverlayEnabled,
+	Text = "Automation off
+Aura off"
+}, Gui)
+Corner(StatusLabel, 10)
+Stroke(StatusLabel, Theme.Border, 0.25)
+Padding(StatusLabel, 10, 12, 10, 12)
+Suite.StatusLabel = StatusLabel
+
+-- Notification stack --------------------------------------------------------
+local ToastHolder = Make("Frame", {
+	Name = "Notifications",
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -14, 1, -14),
+	Size = UDim2.new(0, 320, 1, -28),
+	BackgroundTransparency = 1
+}, Gui)
+local ToastLayout = List(ToastHolder, 8, false)
+ToastLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+ToastLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+
+function Suite.Notify(Self, Title, Message, Duration, Kind)
+	if Self.Dead or not ToastHolder.Parent then
+		return
 	end
-
-	local function Padding(InstanceObject, Top, Right, Bottom, Left)
-		local Object = Instance.new("UIPadding")
-		Object.PaddingTop = UDim.new(0, Top)
-		Object.PaddingRight = UDim.new(0, Right or Top)
-		Object.PaddingBottom = UDim.new(0, Bottom or Top)
-		Object.PaddingLeft = UDim.new(0, Left or Right or Top)
-		Object.Parent = InstanceObject
-		return Object
-	end
-
-	local function MakeDraggable(Handle, Target, OnMoved)
-		local Dragging = false
-		local DragInput, StartInput, StartPos
-		Handle.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType.Touch then
-				Dragging = true
-				StartInput = Input.Position
-				StartPos = Target.Position
-				DragInput = Input
-				Input.Changed:Connect(function()
-					if Input.UserInputState == Enum.UserInputState.End then
-						Dragging = false
-					end
-				end)
-			end
-		end)
-		Handle.InputChanged:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType.Touch then
-				DragInput = Input
-			end
-		end)
-		UserInputService.InputChanged:Connect(function(Input)
-			if Dragging and Input == DragInput then
-				local Delta = Input.Position - StartInput
-				Target.Position = UDim2.new(StartPos.X.Scale, StartPos.X.Offset + Delta.X, StartPos.Y.Scale, StartPos.Y.Offset + Delta.Y)
-				if OnMoved then
-					OnMoved(Target.Position)
-				end
-			end
-		end)
-	end
-
-	-- Status overlay
-	local StatusLabel = Instance.new("TextLabel")
-	StatusLabel.Name = "StatusOverlay"
-	StatusLabel.Size = UDim2.new(0, 320, 0, 74)
-	StatusLabel.Position = UDim2.new(0.5, -160, 0, 12)
-	StatusLabel.BackgroundColor3 = Palette.Backdrop
-	StatusLabel.BackgroundTransparency = 0.14
-	StatusLabel.TextColor3 = Palette.Text
-	StatusLabel.TextSize = 12
-	StatusLabel.Font = Enum.Font.GothamMedium
-	StatusLabel.TextWrapped = true
-	StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-	StatusLabel.TextYAlignment = Enum.TextYAlignment.Top
-	StatusLabel.Text = "Starting..."
-	StatusLabel.Visible = false
-	StatusLabel.Parent = ScreenGui
-	Corner(StatusLabel, 8)
-	Stroke(StatusLabel, Palette.Border, 1)
-	Padding(StatusLabel, 8, 10, 8, 10)
-	Suite.StatusLabel = StatusLabel
-
-	-- Floating launcher button (remembers its position across reloads)
-	local LauncherFile = "CloverAdventure/launcher.json"
-	local function LoadLauncherPos()
-		if type(Preferences) == "table" and typeof(Preferences.LauncherPos) == "UDim2" then
-			return Preferences.LauncherPos
+	local Tone = Kind == "error" and Theme.Danger or Kind == "warn" and Theme.Warning or Kind == "success" and Theme.Success or Theme.Accent
+	local Card = Make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Theme.Card,
+		BorderSizePixel = 0
+	}, ToastHolder)
+	Corner(Card, 10)
+	Stroke(Card, Tone, 0.35)
+	Padding(Card, 10, 12, 10, 14)
+	List(Card, 3, false)
+	Make("Frame", {
+		Size = UDim2.new(0, 3, 1, 0),
+		Position = UDim2.fromOffset(-14, -10),
+		BackgroundColor3 = Tone,
+		BorderSizePixel = 0
+	})
+	Make("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		Text = Title,
+		TextColor3 = Theme.Text,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left
+	}, Card)
+	Make("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		Text = Message,
+		TextColor3 = Theme.Muted,
+		TextSize = 12,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left
+	}, Card)
+	task.delay(Duration or 5, function()
+		if Card.Parent then
+			Card:Destroy()
 		end
-		if Suite:ConfigFiles() then
-			local Ok, Exists = pcall(isfile, LauncherFile)
-			if Ok and Exists then
-				local Read, Raw = pcall(readfile, LauncherFile)
-				if Read and type(Raw) == "string" then
-					local DecodedOk, Data = pcall(HttpService.JSONDecode, HttpService, Raw)
-					if DecodedOk and type(Data) == "table" and type(Data.X) == "number" and type(Data.Y) == "number" then
-						return UDim2.new(0, Data.X, 0, Data.Y)
-					end
-				end
-			end
-		end
-		return UDim2.new(0, 16, 0.5, -22)
-	end
-	local function SaveLauncherPos(Pos)
-		Suite.LauncherPos = Pos
-		if Suite:ConfigPrepare() then
-			pcall(writefile, LauncherFile, HttpService:JSONEncode({X = Pos.X.Offset, Y = Pos.Y.Offset}))
-		end
-	end
-	local InitialLauncherPos = LoadLauncherPos()
-	Suite.LauncherPos = InitialLauncherPos
-
-	local Launcher = Instance.new("TextButton")
-	Launcher.Name = "Launcher"
-	Launcher.Size = UDim2.new(0, 116, 0, 38)
-	Launcher.Position = InitialLauncherPos
-	Launcher.BackgroundColor3 = Palette.Surface
-	Launcher.TextColor3 = Palette.Text
-	Launcher.TextSize = 13
-	Launcher.Font = Enum.Font.GothamBold
-	Launcher.Text = "Clover Suite"
-	Launcher.AutoButtonColor = true
-	Launcher.Parent = ScreenGui
-	Corner(Launcher, 10)
-	Stroke(Launcher, Palette.Accent, 1.5)
-	Suite.Launcher = Launcher
-
-	-- Main window
-	local Window = Instance.new("Frame")
-	Window.Name = "MainWindow"
-	Window.Size = UDim2.new(0, 540, 0, 376)
-	Window.Position = UDim2.new(0.5, -270, 0.5, -188)
-	Window.BackgroundColor3 = Palette.Backdrop
-	Window.BorderSizePixel = 0
-	Window.ClipsDescendants = true
-	Window.Visible = Suite.WindowVisible
-	Window.Parent = ScreenGui
-	Corner(Window, 12)
-	Stroke(Window, Palette.Border, 1.2)
-
-	local function ClampWindow()
-		local Camera = workspace.CurrentCamera
-		local View = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
-		local TargetW = math.clamp(View.X - 24, 300, 540)
-		local TargetH = math.clamp(View.Y - 24, 240, 376)
-		Window.Size = UDim2.new(0, TargetW, 0, TargetH)
-		local X = math.clamp(Window.Position.X.Offset, 12, math.max(12, View.X - TargetW - 12))
-		local Y = math.clamp(Window.Position.Y.Offset, 12, math.max(12, View.Y - TargetH - 12))
-		Window.Position = UDim2.new(0, X, 0, Y)
-	end
-	ClampWindow()
-	table.insert(Suite.Connections, UserInputService.WindowSizeChanged:Connect(ClampWindow))
-
-	-- Top bar
-	local TopBar = Instance.new("Frame")
-	TopBar.Name = "TopBar"
-	TopBar.Size = UDim2.new(1, 0, 0, 42)
-	TopBar.BackgroundColor3 = Palette.Surface
-	TopBar.BorderSizePixel = 0
-	TopBar.Parent = Window
-	Corner(TopBar, 12)
-
-	local TopBarFix = Instance.new("Frame")
-	TopBarFix.Size = UDim2.new(1, 0, 0, 12)
-	TopBarFix.Position = UDim2.new(0, 0, 1, -12)
-	TopBarFix.BackgroundColor3 = Palette.Surface
-	TopBarFix.BorderSizePixel = 0
-	TopBarFix.Parent = TopBar
-
-	local TitleLabel = Instance.new("TextLabel")
-	TitleLabel.Size = UDim2.new(1, -90, 1, 0)
-	TitleLabel.Position = UDim2.new(0, 14, 0, 0)
-	TitleLabel.BackgroundTransparency = 1
-	TitleLabel.TextColor3 = Palette.Text
-	TitleLabel.TextSize = 15
-	TitleLabel.Font = Enum.Font.GothamBold
-	TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-	TitleLabel.Text = "Clover Suite"
-	TitleLabel.Parent = TopBar
-
-	local VersionLabel = Instance.new("TextLabel")
-	VersionLabel.Size = UDim2.new(0, 120, 1, 0)
-	VersionLabel.Position = UDim2.new(0, 114, 0, 0)
-	VersionLabel.BackgroundTransparency = 1
-	VersionLabel.TextColor3 = Palette.Muted
-	VersionLabel.TextSize = 11
-	VersionLabel.Font = Enum.Font.GothamMedium
-	VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
-	VersionLabel.Text = Suite.Version
-	VersionLabel.Parent = TopBar
-
-	local HideButton = Instance.new("TextButton")
-	HideButton.Name = "HideButton"
-	HideButton.Size = UDim2.new(0, 28, 0, 28)
-	HideButton.Position = UDim2.new(1, -68, 0.5, -14)
-	HideButton.BackgroundColor3 = Palette.SurfaceAlt
-	HideButton.TextColor3 = Palette.Text
-	HideButton.TextSize = 14
-	HideButton.Font = Enum.Font.GothamBold
-	HideButton.Text = "-"
-	HideButton.Parent = TopBar
-	Corner(HideButton, 7)
-
-	local CloseButton = Instance.new("TextButton")
-	CloseButton.Name = "CloseButton"
-	CloseButton.Size = UDim2.new(0, 28, 0, 28)
-	CloseButton.Position = UDim2.new(1, -34, 0.5, -14)
-	CloseButton.BackgroundColor3 = Palette.SurfaceAlt
-	CloseButton.TextColor3 = Palette.Danger
-	CloseButton.TextSize = 13
-	CloseButton.Font = Enum.Font.GothamBold
-	CloseButton.Text = "X"
-	CloseButton.Parent = TopBar
-	Corner(CloseButton, 7)
-
-	local function SetWindowVisible(Visible)
-		Suite.WindowVisible = Visible == true
-		Window.Visible = Suite.WindowVisible
-		Launcher.Visible = not Suite.WindowVisible
-		if Suite.WindowVisible then
-			ClampWindow()
-		end
-	end
-	Suite.SetWindowVisible = SetWindowVisible
-	Launcher.Visible = not Suite.WindowVisible
-
-	-- Dragging for launcher and window (with click detection for launcher)
-	do
-		local Dragging = false
-		local Moved = false
-		local ActiveInput, StartPos, OriginPos
-		Launcher.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType.Touch then
-				Dragging = true
-				Moved = false
-				ActiveInput = Input
-				StartPos = Input.Position
-				OriginPos = Launcher.Position
-			end
-		end)
-		UserInputService.InputChanged:Connect(function(Input)
-			if Dragging and Input == ActiveInput and (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType.Touch) then
-				local Delta = Input.Position - StartPos
-				if Delta.Magnitude > 5 then
-					Moved = true
-				end
-				if Moved then
-					local Camera = workspace.CurrentCamera
-					local View = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
-					local MaxX = math.max(0, View.X - Launcher.AbsoluteSize.X)
-					local MaxY = math.max(0, View.Y - Launcher.AbsoluteSize.Y)
-					local NextX = math.clamp(OriginPos.X.Offset + Delta.X, 0, MaxX)
-					local NextY = math.clamp(OriginPos.Y.Offset + Delta.Y, 0, MaxY)
-					Launcher.Position = UDim2.new(0, NextX, 0, NextY)
-				end
-			end
-		end)
-		UserInputService.InputEnded:Connect(function(Input)
-			if Dragging and Input == ActiveInput then
-				Dragging = false
-				ActiveInput = nil
-				if Moved then
-					SaveLauncherPos(Launcher.Position)
-				else
-					SetWindowVisible(true)
-				end
-			end
-		end)
-	end
-	MakeDraggable(TopBar, Window)
-
-	HideButton.MouseButton1Click:Connect(function()
-		SetWindowVisible(false)
 	end)
-	CloseButton.MouseButton1Click:Connect(function()
-		Suite:Destroy()
+end
+
+-- Main window ---------------------------------------------------------------
+local Camera = workspace.CurrentCamera
+local Viewport = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
+local Compact = Viewport.X < 840 or Viewport.Y < 560
+local WindowWidth = math.min(680, math.max(330, Viewport.X - 24))
+local WindowHeight = math.min(480, math.max(300, Viewport.Y - 36))
+
+local Window = Make("Frame", {
+	Name = "MainWindow",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(WindowWidth, WindowHeight),
+	BackgroundColor3 = Theme.Window,
+	BorderSizePixel = 0,
+	ClipsDescendants = true
+}, Gui)
+Corner(Window, 12)
+Stroke(Window, Theme.Border, 0.15)
+Make("UISizeConstraint", {MinSize = Vector2.new(310, 270), MaxSize = Vector2.new(980, 760)}, Window)
+
+local Topbar = Make("Frame", {
+	Name = "Topbar",
+	Size = UDim2.new(1, 0, 0, 44),
+	BackgroundColor3 = Theme.Bar,
+	BorderSizePixel = 0
+}, Window)
+Make("Frame", {
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.fromScale(0, 1),
+	Size = UDim2.new(1, 0, 0, 1),
+	BackgroundColor3 = Theme.BorderSoft,
+	BorderSizePixel = 0
+}, Topbar)
+
+local TitleBlock = Make("Frame", {
+	Position = UDim2.fromOffset(14, 0),
+	Size = UDim2.new(1, -130, 1, 0),
+	BackgroundTransparency = 1
+}, Topbar)
+Make("TextLabel", {
+	Position = UDim2.fromOffset(0, 6),
+	Size = UDim2.new(1, 0, 0, 18),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	Text = "Clover Adventure",
+	TextColor3 = Theme.Text,
+	TextSize = 15,
+	TextXAlignment = Enum.TextXAlignment.Left
+}, TitleBlock)
+Make("TextLabel", {
+	Position = UDim2.fromOffset(0, 24),
+	Size = UDim2.new(1, 0, 0, 14),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Gotham,
+	Text = "Automation suite",
+	TextColor3 = Theme.Dim,
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Left
+}, TitleBlock)
+
+local function HeaderButton(Text, OffsetX)
+	local Button = Make("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, OffsetX, 0.5, 0),
+		Size = UDim2.fromOffset(30, 28),
+		BackgroundColor3 = Theme.Control,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamBold,
+		Text = Text,
+		TextColor3 = Theme.Text,
+		TextSize = 14
+	}, Topbar)
+	Corner(Button, 7)
+	Stroke(Button, Theme.BorderSoft)
+	Button.MouseEnter:Connect(function()
+		Button.BackgroundColor3 = Theme.ControlHover
 	end)
+	Button.MouseLeave:Connect(function()
+		Button.BackgroundColor3 = Theme.Control
+	end)
+	return Button
+end
 
-	-- Body: Left tab rail + Right page host
-	local Body = Instance.new("Frame")
-	Body.Name = "Body"
-	Body.Size = UDim2.new(1, 0, 1, -42)
-	Body.Position = UDim2.new(0, 0, 0, 42)
-	Body.BackgroundTransparency = 1
-	Body.Parent = Window
+local MinimizeButton = HeaderButton("-", -46)
+local CloseButton = HeaderButton("x", -10)
 
-	local TabRail = Instance.new("ScrollingFrame")
-	TabRail.Name = "TabRail"
-	TabRail.Size = UDim2.new(0, 132, 1, 0)
-	TabRail.BackgroundColor3 = Palette.Surface
-	TabRail.BorderSizePixel = 0
-	TabRail.ScrollBarThickness = 3
-	TabRail.ScrollBarImageColor3 = Palette.Border
-	TabRail.CanvasSize = UDim2.new(0, 0, 0, 0)
-	TabRail.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	TabRail.Parent = Body
-	Padding(TabRail, 8, 6, 8, 6)
+local Body = Make("Frame", {
+	Name = "Body",
+	Position = UDim2.fromOffset(0, 44),
+	Size = UDim2.new(1, 0, 1, -44),
+	BackgroundTransparency = 1
+}, Window)
 
-	local TabLayout = Instance.new("UIListLayout")
-	TabLayout.Padding = UDim.new(0, 4)
-	TabLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	TabLayout.Parent = TabRail
+local SidebarWidth = Compact and 112 or 148
+local Sidebar = Make("Frame", {
+	Name = "Sidebar",
+	Size = UDim2.new(0, SidebarWidth, 1, 0),
+	BackgroundColor3 = Theme.Sidebar,
+	BorderSizePixel = 0
+}, Body)
+Make("Frame", {
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.fromScale(1, 0),
+	Size = UDim2.new(0, 1, 1, 0),
+	BackgroundColor3 = Theme.BorderSoft,
+	BorderSizePixel = 0
+}, Sidebar)
+local NavScroll = Make("ScrollingFrame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = Theme.Border,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y
+}, Sidebar)
+Padding(NavScroll, 10, 8, 10, 8)
+List(NavScroll, 4, false)
 
-	local Divider = Instance.new("Frame")
-	Divider.Size = UDim2.new(0, 1, 1, 0)
-	Divider.Position = UDim2.new(0, 132, 0, 0)
-	Divider.BackgroundColor3 = Palette.Border
-	Divider.BorderSizePixel = 0
-	Divider.Parent = Body
+local PagesHost = Make("Frame", {
+	Name = "Pages",
+	Position = UDim2.fromOffset(SidebarWidth, 0),
+	Size = UDim2.new(1, -SidebarWidth, 1, 0),
+	BackgroundTransparency = 1
+}, Body)
 
-	local PageHost = Instance.new("Frame")
-	PageHost.Name = "PageHost"
-	PageHost.Size = UDim2.new(1, -133, 1, 0)
-	PageHost.Position = UDim2.new(0, 133, 0, 0)
-	PageHost.BackgroundTransparency = 1
-	PageHost.Parent = Body
+local ResizeHandle = Make("Frame", {
+	Name = "ResizeHandle",
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -4, 1, -4),
+	Size = UDim2.fromOffset(14, 14),
+	BackgroundColor3 = Theme.Control,
+	BorderSizePixel = 0
+}, Window)
+Corner(ResizeHandle, 4)
 
-	-- Notification banner inside window
-	local Banner = Instance.new("Frame")
-	Banner.Name = "Banner"
-	Banner.Size = UDim2.new(1, -16, 0, 0)
-	Banner.Position = UDim2.new(0, 8, 1, -8)
-	Banner.AnchorPoint = Vector2.new(0, 1)
-	Banner.BackgroundColor3 = Palette.SurfaceAlt
-	Banner.BorderSizePixel = 0
-	Banner.ClipsDescendants = true
-	Banner.Visible = false
-	Banner.ZIndex = 10
-	Banner.Parent = PageHost
-	Corner(Banner, 8)
-	Stroke(Banner, Palette.Accent, 1.2)
+-- Floating restore button (visible whenever the window is hidden) --------------
+local Launcher = Make("TextButton", {
+	Name = "Launcher",
+	Position = UDim2.fromOffset(14, 14),
+	Size = UDim2.fromOffset(92, 34),
+	BackgroundColor3 = Theme.Bar,
+	BorderSizePixel = 0,
+	AutoButtonColor = false,
+	Font = Enum.Font.GothamBold,
+	Text = "Clover",
+	TextColor3 = Theme.Text,
+	TextSize = 13,
+	Visible = false
+}, Gui)
+Suite.Launcher = Launcher
+Corner(Launcher, 9)
+Stroke(Launcher, Theme.Accent, 0.35)
 
-	local BannerAccent = Instance.new("Frame")
-	BannerAccent.Size = UDim2.new(0, 4, 1, 0)
-	BannerAccent.BackgroundColor3 = Palette.Accent
-	BannerAccent.BorderSizePixel = 0
-	BannerAccent.ZIndex = 11
-	BannerAccent.Parent = Banner
+local function ClampFrame(Frame)
+	local CurrentCamera = workspace.CurrentCamera
+	local Screen = CurrentCamera and CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local Size = Frame.AbsoluteSize
+	local Position = Frame.AbsolutePosition
+	Frame.AnchorPoint = Vector2.zero
+	Frame.Position = UDim2.fromOffset(
+		math.clamp(Position.X, 4, math.max(4, Screen.X - Size.X - 4)),
+		math.clamp(Position.Y, 4, math.max(4, Screen.Y - Size.Y - 4))
+	)
+end
 
-	local BannerText = Instance.new("TextLabel")
-	BannerText.Size = UDim2.new(1, -20, 1, -8)
-	BannerText.Position = UDim2.new(0, 12, 0, 4)
-	BannerText.BackgroundTransparency = 1
-	BannerText.TextColor3 = Palette.Text
-	BannerText.TextSize = 11
-	BannerText.Font = Enum.Font.GothamMedium
-	BannerText.TextWrapped = true
-	BannerText.TextXAlignment = Enum.TextXAlignment.Left
-	BannerText.TextYAlignment = Enum.TextYAlignment.Center
-	BannerText.ZIndex = 11
-	BannerText.Parent = Banner
+local function SetWindowVisible(Visible)
+	Suite.WindowVisible = Visible
+	Window.Visible = Visible
+	Launcher.Visible = not Visible
+	if Visible then
+		ClampFrame(Window)
+	else
+		ClampFrame(Launcher)
+	end
+end
+Suite.SetWindowVisible = SetWindowVisible
 
-	local BannerToken = 0
-	function Suite.Notify(Self, Title, Message, Duration, Kind)
-		BannerToken += 1
-		local Token = BannerToken
-		local Color = Palette.Accent
-		if Kind == "warn" then
-			Color = Palette.Warn
-		elseif Kind == "error" then
-			Color = Palette.Danger
-		elseif Kind == "info" then
-			Color = Palette.Muted
+-- Dragging & resizing -------------------------------------------------------
+local function MakeDraggable(Handle, Target, OnClick)
+	local Dragging, StartInput, StartPosition, Moved
+	Handle.InputBegan:Connect(function(Input)
+		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+			Dragging = true
+			Moved = false
+			StartInput = Input.Position
+			StartPosition = Target.AbsolutePosition
+			Target.AnchorPoint = Vector2.zero
+			Target.Position = UDim2.fromOffset(StartPosition.X, StartPosition.Y)
 		end
-		BannerAccent.BackgroundColor3 = Color
-		Stroke(Banner, Color, 1.2)
-		BannerText.Text = tostring(Title) .. ": " .. tostring(Message)
-		local Lines = math.max(1, math.ceil(#tostring(BannerText.Text) / 48))
-		local TargetH = math.clamp(Lines * 15 + 12, 32, 74)
-		Banner.Visible = true
-		TweenService:Create(Banner, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.new(1, -16, 0, TargetH)}):Play()
-		task.delay(Duration or 4, function()
-			if not Self.Dead and BannerToken == Token then
-				local Out = TweenService:Create(Banner, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = UDim2.new(1, -16, 0, 0)})
-				Out:Play()
-				Out.Completed:Once(function()
-					if BannerToken == Token then
-						Banner.Visible = false
-					end
-				end)
-			end
-		end)
-	end
-
-	-- Page and control builders
-	local Tabs = {}
-	local function CreatePage(Name, Order)
-		local TabButton = Instance.new("TextButton")
-		TabButton.Name = "Tab_" .. Name
-		TabButton.Size = UDim2.new(1, 0, 0, 32)
-		TabButton.LayoutOrder = Order
-		TabButton.BackgroundColor3 = Palette.Surface
-		TabButton.TextColor3 = Palette.Muted
-		TabButton.TextSize = 12
-		TabButton.Font = Enum.Font.GothamSemibold
-		TabButton.TextXAlignment = Enum.TextXAlignment.Left
-		TabButton.Text = Name
-		TabButton.AutoButtonColor = false
-		TabButton.Parent = TabRail
-		Corner(TabButton, 7)
-		Padding(TabButton, 0, 8, 0, 10)
-
-		local Page = Instance.new("ScrollingFrame")
-		Page.Name = "Page_" .. Name
-		Page.Size = UDim2.new(1, 0, 1, 0)
-		Page.BackgroundTransparency = 1
-		Page.BorderSizePixel = 0
-		Page.ScrollBarThickness = 4
-		Page.ScrollBarImageColor3 = Palette.Border
-		Page.CanvasSize = UDim2.new(0, 0, 0, 0)
-		Page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		Page.Visible = false
-		Page.Parent = PageHost
-		Padding(Page, 10, 12, 54, 12)
-
-		local Layout = Instance.new("UIListLayout")
-		Layout.Padding = UDim.new(0, 8)
-		Layout.SortOrder = Enum.SortOrder.LayoutOrder
-		Layout.Parent = Page
-
-		local Entry = {Name = Name, Button = TabButton, Page = Page}
-		table.insert(Tabs, Entry)
-		TabButton.MouseButton1Click:Connect(function()
-			for Index, Item in Tabs do
-				local Active = Item == Entry
-				Item.Page.Visible = Active
-				Item.Button.BackgroundColor3 = Active and Palette.SurfaceAlt or Palette.Surface
-				Item.Button.TextColor3 = Active and Palette.Text or Palette.Muted
-			end
-		end)
-		if #Tabs == 1 then
-			Page.Visible = true
-			TabButton.BackgroundColor3 = Palette.SurfaceAlt
-			TabButton.TextColor3 = Palette.Text
+	end)
+	table.insert(Suite.Connections, UserInputService.InputChanged:Connect(function(Input)
+		if not Dragging then
+			return
 		end
-		return Page
+		if Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch then
+			local Delta = Input.Position - StartInput
+			if Delta.Magnitude > 4 then
+				Moved = true
+			end
+			Target.Position = UDim2.fromOffset(StartPosition.X + Delta.X, StartPosition.Y + Delta.Y)
+			ClampFrame(Target)
+		end
+	end))
+	table.insert(Suite.Connections, UserInputService.InputEnded:Connect(function(Input)
+		if Dragging and (Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch) then
+			Dragging = false
+			if not Moved and OnClick then
+				OnClick()
+			end
+		end
+	end))
+end
+
+MakeDraggable(Topbar, Window)
+MakeDraggable(Launcher, Launcher, function()
+	SetWindowVisible(true)
+end)
+
+do
+	local Resizing, StartInput, StartSize
+	ResizeHandle.InputBegan:Connect(function(Input)
+		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+			Resizing = true
+			StartInput = Input.Position
+			StartSize = Window.AbsoluteSize
+		end
+	end)
+	table.insert(Suite.Connections, UserInputService.InputChanged:Connect(function(Input)
+		if not Resizing then
+			return
+		end
+		if Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch then
+			local Delta = Input.Position - StartInput
+			Window.Size = UDim2.fromOffset(math.max(310, StartSize.X + Delta.X), math.max(270, StartSize.Y + Delta.Y))
+			ClampFrame(Window)
+		end
+	end))
+	table.insert(Suite.Connections, UserInputService.InputEnded:Connect(function(Input)
+		if Resizing and (Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch) then
+			Resizing = false
+		end
+	end))
+end
+
+MinimizeButton.MouseButton1Click:Connect(function()
+	SetWindowVisible(false)
+end)
+CloseButton.MouseButton1Click:Connect(function()
+	Suite:Destroy()
+end)
+
+table.insert(Suite.Connections, UserInputService.InputBegan:Connect(function(Input, Processed)
+	if not Processed and not Suite.Dead and Input.KeyCode == Enum.KeyCode.RightShift then
+		SetWindowVisible(not Suite.WindowVisible)
+	end
+end))
+
+-- Tabs & controls -----------------------------------------------------------
+local Tabs = {}
+local ActiveTab
+
+local function SelectTab(Tab)
+	ActiveTab = Tab
+	for Index, Entry in Tabs do
+		local Selected = Entry == Tab
+		Entry.Page.Visible = Selected
+		Entry.Button.BackgroundColor3 = Selected and Theme.ControlActive or Theme.Sidebar
+		Entry.Button.TextColor3 = Selected and Theme.Text or Theme.Muted
+		Entry.Bar.Visible = Selected
+	end
+end
+
+local function CreateTab(Title)
+	local Button = Make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = Theme.Sidebar,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamMedium,
+		Text = "   " .. Title,
+		TextColor3 = Theme.Muted,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left
+	}, NavScroll)
+	Corner(Button, 7)
+	local Bar = Make("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(3, 18),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+		Visible = false
+	}, Button)
+	Corner(Bar, 2)
+
+	local Page = Make("ScrollingFrame", {
+		Name = Title .. "Page",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = Theme.Border,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false
+	}, PagesHost)
+	Padding(Page, 12, 14, 16, 14)
+	List(Page, 10, false)
+
+	local Tab = {Button = Button, Bar = Bar, Page = Page}
+	table.insert(Tabs, Tab)
+	Button.MouseButton1Click:Connect(function()
+		SelectTab(Tab)
+	end)
+	Button.MouseEnter:Connect(function()
+		if ActiveTab ~= Tab then
+			Button.BackgroundColor3 = Theme.Control
+		end
+	end)
+	Button.MouseLeave:Connect(function()
+		if ActiveTab ~= Tab then
+			Button.BackgroundColor3 = Theme.Sidebar
+		end
+	end)
+	if not ActiveTab then
+		SelectTab(Tab)
 	end
 
-	local function CreateSection(Page, TitleText, Order)
-		local Header = Instance.new("TextLabel")
-		Header.Size = UDim2.new(1, 0, 0, 20)
-		Header.LayoutOrder = Order or 0
-		Header.BackgroundTransparency = 1
-		Header.TextColor3 = Palette.Accent
-		Header.TextSize = 11
-		Header.Font = Enum.Font.GothamBold
-		Header.TextXAlignment = Enum.TextXAlignment.Left
-		Header.Text = string.upper(tostring(TitleText))
-		Header.Parent = Page
-		return Header
+	local Section = {}
+
+	function Section.Card(Self, Heading, Subtitle)
+		local Box = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = Theme.Card,
+			BorderSizePixel = 0
+		}, Page)
+		Corner(Box, 10)
+		Stroke(Box, Theme.BorderSoft)
+		Padding(Box, 12, 12, 12, 12)
+		List(Box, 8, false)
+		if Heading then
+			Make("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 17),
+				BackgroundTransparency = 1,
+				Font = Enum.Font.GothamBold,
+				Text = Heading,
+				TextColor3 = Theme.Text,
+				TextSize = 13,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Box)
+		end
+		if Subtitle then
+			Make("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				Font = Enum.Font.Gotham,
+				Text = Subtitle,
+				TextColor3 = Theme.Muted,
+				TextSize = 12,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Box)
+		end
+		return Box
 	end
 
-	local function CreateLabel(Page, InitialText, Order)
-		local Label = Instance.new("TextLabel")
-		Label.Size = UDim2.new(1, 0, 0, 0)
-		Label.AutomaticSize = Enum.AutomaticSize.Y
-		Label.LayoutOrder = Order or 0
-		Label.BackgroundColor3 = Palette.Surface
-		Label.TextColor3 = Palette.Muted
-		Label.TextSize = 11
-		Label.Font = Enum.Font.GothamMedium
-		Label.TextWrapped = true
-		Label.TextXAlignment = Enum.TextXAlignment.Left
-		Label.Text = tostring(InitialText)
-		Label.Parent = Page
-		Corner(Label, 7)
-		Stroke(Label, Palette.Border, 1)
-		Padding(Label, 7, 10, 7, 10)
+	function Section.Label(Self, Parent, Text)
+		local Label = Make("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Font = Enum.Font.Gotham,
+			Text = Text,
+			TextColor3 = Theme.Muted,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Parent)
 		return Label
 	end
 
-	local function CreateToggle(Page, LabelText, Initial, OnChanged, Order)
-		local Row = Instance.new("Frame")
-		Row.Size = UDim2.new(1, 0, 0, 34)
-		Row.LayoutOrder = Order or 0
-		Row.BackgroundColor3 = Palette.Surface
-		Row.Parent = Page
-		Corner(Row, 7)
-		Stroke(Row, Palette.Border, 1)
-
-		local Text = Instance.new("TextLabel")
-		Text.Size = UDim2.new(1, -64, 1, 0)
-		Text.Position = UDim2.new(0, 10, 0, 0)
-		Text.BackgroundTransparency = 1
-		Text.TextColor3 = Palette.Text
-		Text.TextSize = 12
-		Text.Font = Enum.Font.GothamMedium
-		Text.TextXAlignment = Enum.TextXAlignment.Left
-		Text.TextTruncate = Enum.TextTruncate.AtEnd
-		Text.Text = LabelText
-		Text.Parent = Row
-
-		local Switch = Instance.new("TextButton")
-		Switch.Size = UDim2.new(0, 42, 0, 22)
-		Switch.Position = UDim2.new(1, -52, 0.5, -11)
-		Switch.Text = ""
-		Switch.AutoButtonColor = false
-		Switch.Parent = Row
-		Corner(Switch, 11)
-
-		local Knob = Instance.new("Frame")
-		Knob.Size = UDim2.new(0, 16, 0, 16)
-		Knob.Position = UDim2.new(0, 3, 0.5, -8)
-		Knob.BackgroundColor3 = Palette.Text
-		Knob.BorderSizePixel = 0
-		Knob.Parent = Switch
+	function Section.Toggle(Self, Parent, Label, Default, Callback)
+		local Row = Make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = ""
+		}, Parent)
+		Corner(Row, 8)
+		Stroke(Row, Theme.BorderSoft)
+		Make("TextLabel", {
+			Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.new(1, -64, 1, 0),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium,
+			Text = Label,
+			TextColor3 = Theme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Row)
+		local Track = Make("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -10, 0.5, 0),
+			Size = UDim2.fromOffset(40, 22),
+			BackgroundColor3 = Theme.Border,
+			BorderSizePixel = 0
+		}, Row)
+		Corner(Track, 11)
+		local Knob = Make("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 3, 0.5, 0),
+			Size = UDim2.fromOffset(16, 16),
+			BackgroundColor3 = Theme.Text,
+			BorderSizePixel = 0
+		}, Track)
 		Corner(Knob, 8)
 
-		local Control = {Value = Initial == true}
-		local function ApplyVisual(State, Instant)
-			local TargetBg = State and Palette.Accent or Palette.Track
-			local TargetPos = State and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-			if Instant then
-				Switch.BackgroundColor3 = TargetBg
-				Knob.Position = TargetPos
-			else
-				TweenService:Create(Switch, TweenInfo.new(0.14), {BackgroundColor3 = TargetBg}):Play()
-				TweenService:Create(Knob, TweenInfo.new(0.14), {Position = TargetPos}):Play()
+		local Control = {Value = Default == true}
+		function Control.Set(Item, State, Silent)
+			Item.Value = State == true
+			Track.BackgroundColor3 = Item.Value and Theme.Accent or Theme.Border
+			Knob.Position = Item.Value and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+			if not Silent and Callback then
+				Callback(Item.Value)
 			end
 		end
-		ApplyVisual(Control.Value, true)
-
-		function Control:Set(Value, Silent)
-			local Next = Value == true
-			local Changed = Next ~= self.Value
-			self.Value = Next
-			ApplyVisual(Next, Silent)
-			if Changed and not Silent and OnChanged then
-				OnChanged(Next)
-			end
+		function Control.Get(Item)
+			return Item.Value
 		end
-		function Control:Get()
-			return self.Value
-		end
+		Control:Set(Control.Value, true)
 
-		Switch.MouseButton1Click:Connect(function()
+		Row.MouseButton1Click:Connect(function()
 			Control:Set(not Control.Value, false)
 		end)
+		Row.MouseEnter:Connect(function()
+			Row.BackgroundColor3 = Theme.ControlHover
+		end)
+		Row.MouseLeave:Connect(function()
+			Row.BackgroundColor3 = Theme.Control
+		end)
 		return Control
 	end
 
-	local function CreateSlider(Page, LabelText, MinValue, MaxValue, Initial, Step, Suffix, OnChanged, Order)
-		local StepSize = Step or 1
-		local Row = Instance.new("Frame")
-		Row.Size = UDim2.new(1, 0, 0, 44)
-		Row.LayoutOrder = Order or 0
-		Row.BackgroundColor3 = Palette.Surface
-		Row.Parent = Page
-		Corner(Row, 7)
-		Stroke(Row, Palette.Border, 1)
-
-		local Title = Instance.new("TextLabel")
-		Title.Size = UDim2.new(1, -86, 0, 18)
-		Title.Position = UDim2.new(0, 10, 0, 4)
-		Title.BackgroundTransparency = 1
-		Title.TextColor3 = Palette.Text
-		Title.TextSize = 12
-		Title.Font = Enum.Font.GothamMedium
-		Title.TextXAlignment = Enum.TextXAlignment.Left
-		Title.Text = LabelText
-		Title.Parent = Row
-
-		local ValueBox = Instance.new("TextBox")
-		ValueBox.Size = UDim2.new(0, 68, 0, 18)
-		ValueBox.Position = UDim2.new(1, -78, 0, 4)
-		ValueBox.BackgroundColor3 = Palette.SurfaceAlt
-		ValueBox.TextColor3 = Palette.Accent
-		ValueBox.TextSize = 11
-		ValueBox.Font = Enum.Font.GothamBold
-		ValueBox.ClearTextOnFocus = false
-		ValueBox.Parent = Row
-		Corner(ValueBox, 5)
-
-		local Bar = Instance.new("Frame")
-		Bar.Size = UDim2.new(1, -20, 0, 6)
-		Bar.Position = UDim2.new(0, 10, 0, 30)
-		Bar.BackgroundColor3 = Palette.Track
-		Bar.BorderSizePixel = 0
-		Bar.Parent = Row
-		Corner(Bar, 3)
-
-		local Fill = Instance.new("Frame")
-		Fill.Size = UDim2.new(0, 0, 1, 0)
-		Fill.BackgroundColor3 = Palette.Accent
-		Fill.BorderSizePixel = 0
-		Fill.Parent = Bar
-		Corner(Fill, 3)
-
-		local Thumb = Instance.new("Frame")
-		Thumb.Size = UDim2.new(0, 14, 0, 14)
-		Thumb.AnchorPoint = Vector2.new(0.5, 0.5)
-		Thumb.Position = UDim2.new(0, 0, 0.5, 0)
-		Thumb.BackgroundColor3 = Palette.Text
-		Thumb.BorderSizePixel = 0
-		Thumb.Parent = Bar
-		Corner(Thumb, 7)
-
-		local function Round(Val)
-			local Snapped = math.floor(Val / StepSize + 0.5) * StepSize
-			return math.clamp(math.floor(Snapped * 1000 + 0.5) / 1000, MinValue, MaxValue)
-		end
-
-		local Control = {Value = Round(Initial or MinValue)}
-		local function FormatVal(Val)
-			local S = tostring(Val)
-			return Suffix and (S .. Suffix) or S
-		end
-		local function SyncVisual()
-			local Span = math.max(0.0001, MaxValue - MinValue)
-			local Alpha = math.clamp((Control.Value - MinValue) / Span, 0, 1)
-			Fill.Size = UDim2.new(Alpha, 0, 1, 0)
-			Thumb.Position = UDim2.new(Alpha, 0, 0.5, 0)
-			ValueBox.Text = FormatVal(Control.Value)
-		end
-		SyncVisual()
-
-		function Control:Set(Val, Silent)
-			if type(Val) ~= "number" or Val ~= Val then
-				return
-			end
-			local Next = Round(Val)
-			local Changed = Next ~= self.Value
-			self.Value = Next
-			SyncVisual()
-			if Changed and not Silent and OnChanged then
-				OnChanged(Next)
-			end
-		end
-		function Control:Get()
-			return self.Value
-		end
-
-		ValueBox.FocusLost:Connect(function()
-			local Cleaned = string.gsub(ValueBox.Text, "[^%d%.%-]", "")
-			local Parsed = tonumber(Cleaned)
-			if Parsed then
-				Control:Set(Parsed, false)
-			else
-				SyncVisual()
+	function Section.Button(Self, Parent, Label, Tone, Callback)
+		local Color = Tone == "primary" and Theme.AccentDark or Tone == "danger" and Color3.fromRGB(110, 44, 52) or Theme.Control
+		local Hover = Tone == "primary" and Theme.Accent or Tone == "danger" and Theme.Danger or Theme.ControlHover
+		local Button = Make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundColor3 = Color,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = Enum.Font.GothamBold,
+			Text = Label,
+			TextColor3 = Theme.Text,
+			TextSize = 13
+		}, Parent)
+		Corner(Button, 8)
+		Stroke(Button, Tone == "primary" and Theme.Accent or Theme.BorderSoft, 0.25)
+		Button.MouseEnter:Connect(function()
+			Button.BackgroundColor3 = Hover
+		end)
+		Button.MouseLeave:Connect(function()
+			Button.BackgroundColor3 = Color
+		end)
+		Button.MouseButton1Click:Connect(function()
+			if Callback then
+				Callback()
 			end
 		end)
+		return Button
+	end
+
+	function Section.Input(Self, Parent, Placeholder, Default, Callback)
+		local Box = Make("TextBox", {
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0,
+			ClearTextOnFocus = false,
+			Font = Enum.Font.Gotham,
+			PlaceholderText = Placeholder,
+			PlaceholderColor3 = Theme.Dim,
+			Text = Default or "",
+			TextColor3 = Theme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Parent)
+		Corner(Box, 8)
+		Stroke(Box, Theme.BorderSoft)
+		Padding(Box, 0, 10, 0, 10)
+		Box.FocusLost:Connect(function(Enter)
+			if Callback then
+				Callback(Box.Text, Enter)
+			end
+		end)
+		return Box
+	end
+
+	function Section.Slider(Self, Parent, Label, Options, Callback)
+		local Min = Options.Min or 0
+		local Max = Options.Max or 100
+		local Step = Options.Step or 1
+		local Format = Options.Format or "%s"
+		local Holder = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 52),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0
+		}, Parent)
+		Corner(Holder, 8)
+		Stroke(Holder, Theme.BorderSoft)
+		Make("TextLabel", {
+			Position = UDim2.fromOffset(10, 6),
+			Size = UDim2.new(1, -110, 0, 16),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium,
+			Text = Label,
+			TextColor3 = Theme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Holder)
+		local Readout = Make("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -10, 0, 6),
+			Size = UDim2.fromOffset(96, 16),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextColor3 = Theme.Accent,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Right
+		}, Holder)
+		local Hit = Make("TextButton", {
+			Position = UDim2.new(0, 10, 0, 26),
+			Size = UDim2.new(1, -20, 0, 20),
+			BackgroundTransparency = 1,
+			Text = ""
+		}, Holder)
+		local Track = Make("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(1, 0, 0, 6),
+			BackgroundColor3 = Theme.Border,
+			BorderSizePixel = 0
+		}, Hit)
+		Corner(Track, 3)
+		local Fill = Make("Frame", {
+			Size = UDim2.fromScale(0, 1),
+			BackgroundColor3 = Theme.Accent,
+			BorderSizePixel = 0
+		}, Track)
+		Corner(Fill, 3)
+		local Knob = Make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.fromOffset(14, 14),
+			BackgroundColor3 = Theme.Text,
+			BorderSizePixel = 0
+		}, Track)
+		Corner(Knob, 7)
+
+		local Control = {Value = Options.Default or Min}
+		local function Round(Number)
+			local Snapped = Min + math.floor((Number - Min) / Step + 0.5) * Step
+			return math.clamp(math.floor(Snapped * 10000 + 0.5) / 10000, Min, Max)
+		end
+		function Control.Set(Item, Number, Silent)
+			Item.Value = Round(Number)
+			local Alpha = Max > Min and (Item.Value - Min) / (Max - Min) or 0
+			Fill.Size = UDim2.fromScale(Alpha, 1)
+			Knob.Position = UDim2.fromScale(Alpha, 0.5)
+			Readout.Text = string.format(Format, tostring(Item.Value))
+			if not Silent and Callback then
+				Callback(Item.Value)
+			end
+		end
+		function Control.Get(Item)
+			return Item.Value
+		end
+		Control:Set(Control.Value, true)
 
 		local Sliding = false
-		local function UpdateFromX(X)
-			local Width = math.max(1, Bar.AbsoluteSize.X)
-			local Alpha = math.clamp((X - Bar.AbsolutePosition.X) / Width, 0, 1)
-			Control:Set(MinValue + Alpha * (MaxValue - MinValue), false)
+		local function Apply(ScreenX)
+			local Width = math.max(1, Track.AbsoluteSize.X)
+			local Alpha = math.clamp((ScreenX - Track.AbsolutePosition.X) / Width, 0, 1)
+			Control:Set(Min + Alpha * (Max - Min), false)
 		end
-		Bar.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType.Touch then
+		Hit.InputBegan:Connect(function(Input)
+			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
 				Sliding = true
-				UpdateFromX(Input.Position.X)
+				Apply(Input.Position.X)
 			end
 		end)
-		Thumb.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType.Touch then
-				Sliding = true
+		table.insert(Suite.Connections, UserInputService.InputChanged:Connect(function(Input)
+			if Sliding and (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch) then
+				Apply(Input.Position.X)
 			end
-		end)
-		UserInputService.InputChanged:Connect(function(Input)
-			if Sliding and (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType.Touch) then
-				UpdateFromX(Input.Position.X)
-			end
-		end)
-		UserInputService.InputEnded:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType.Touch then
+		end))
+		table.insert(Suite.Connections, UserInputService.InputEnded:Connect(function(Input)
+			if Sliding and (Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch) then
 				Sliding = false
 			end
-		end)
+		end))
 		return Control
 	end
 
-	local function CreateDropdown(Page, LabelText, Options, Initial, OnChanged, Order)
-		local Row = Instance.new("Frame")
-		Row.Size = UDim2.new(1, 0, 0, 36)
-		Row.LayoutOrder = Order or 0
-		Row.BackgroundColor3 = Palette.Surface
-		Row.Parent = Page
-		Corner(Row, 7)
-		Stroke(Row, Palette.Border, 1)
+	function Section.Dropdown(Self, Parent, Label, Options, Default, Callback)
+		local Wrapper = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0
+		}, Parent)
+		Corner(Wrapper, 8)
+		Stroke(Wrapper, Theme.BorderSoft)
+		List(Wrapper, 0, false)
 
-		local Label = Instance.new("TextLabel")
-		Label.Size = UDim2.new(0.45, -10, 1, 0)
-		Label.Position = UDim2.new(0, 10, 0, 0)
-		Label.BackgroundTransparency = 1
-		Label.TextColor3 = Palette.Text
-		Label.TextSize = 12
-		Label.Font = Enum.Font.GothamMedium
-		Label.TextXAlignment = Enum.TextXAlignment.Left
-		Label.TextTruncate = Enum.TextTruncate.AtEnd
-		Label.Text = LabelText
-		Label.Parent = Row
+		local Header = Make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 36),
+			BackgroundTransparency = 1,
+			Text = ""
+		}, Wrapper)
+		Make("TextLabel", {
+			Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.new(0.48, -10, 1, 0),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium,
+			Text = Label,
+			TextColor3 = Theme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Header)
+		local ValueLabel = Make("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -26, 0, 0),
+			Size = UDim2.new(0.52, -16, 1, 0),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextColor3 = Theme.Accent,
+			TextSize = 12,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Right
+		}, Header)
+		local Arrow = Make("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -10, 0.5, 0),
+			Size = UDim2.fromOffset(14, 16),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			Text = "v",
+			TextColor3 = Theme.Muted,
+			TextSize = 11
+		}, Header)
 
-		local SelectButton = Instance.new("TextButton")
-		SelectButton.Size = UDim2.new(0.55, -8, 0, 24)
-		SelectButton.Position = UDim2.new(0.45, 0, 0.5, -12)
-		SelectButton.BackgroundColor3 = Palette.SurfaceAlt
-		SelectButton.TextColor3 = Palette.Text
-		SelectButton.TextSize = 11
-		SelectButton.Font = Enum.Font.GothamSemibold
-		SelectButton.TextTruncate = Enum.TextTruncate.AtEnd
-		SelectButton.Parent = Row
-		Corner(SelectButton, 6)
-		Stroke(SelectButton, Palette.Border, 1)
+		local Menu = Make("ScrollingFrame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			BackgroundColor3 = Theme.Sidebar,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = Theme.Border,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			Visible = false
+		}, Wrapper)
+		Padding(Menu, 6, 8, 8, 8)
+		List(Menu, 4, false)
 
-		local ListFrame = Instance.new("ScrollingFrame")
-		ListFrame.Size = UDim2.new(0.55, -8, 0, 128)
-		ListFrame.Position = UDim2.new(0.45, 0, 0, 38)
-		ListFrame.BackgroundColor3 = Palette.SurfaceAlt
-		ListFrame.BorderSizePixel = 0
-		ListFrame.ScrollBarThickness = 3
-		ListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-		ListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		ListFrame.Visible = false
-		ListFrame.ZIndex = 20
-		ListFrame.Parent = Page
-		Corner(ListFrame, 7)
-		Stroke(ListFrame, Palette.Accent, 1)
-		Padding(ListFrame, 4, 4, 4, 4)
+		local Control = {Value = Default, Items = {}, Open = false}
 
-		local ListLayout = Instance.new("UIListLayout")
-		ListLayout.Padding = UDim.new(0, 2)
-		ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		ListLayout.Parent = ListFrame
+		local function Normalize(ListIn)
+			local Out = {}
+			for Index, Item in ListIn do
+				if type(Item) == "table" then
+					table.insert(Out, {Id = Item.Id, Label = tostring(Item.Label or Item.Id)})
+				else
+					table.insert(Out, {Id = Item, Label = tostring(Item)})
+				end
+			end
+			return Out
+		end
 
-		local CurrentItems = {}
-		local Control = {Value = nil}
+		local function UpdateText()
+			for Index, Item in Control.Items do
+				if Item.Id == Control.Value then
+					ValueLabel.Text = Item.Label
+					return
+				end
+			end
+			ValueLabel.Text = Control.Value ~= nil and tostring(Control.Value) or "None"
+		end
 
-		local function RebuildButtons()
-			for Index, Child in ListFrame:GetChildren() do
+		function Control.SetOpen(Item, Open)
+			Item.Open = Open
+			Menu.Visible = Open
+			Arrow.Text = Open and "^" or "v"
+			Menu.Size = Open and UDim2.new(1, 0, 0, math.min(180, math.max(36, #Item.Items * 32 + 14))) or UDim2.new(1, 0, 0, 0)
+		end
+
+		function Control.SetCurrent(Item, Value)
+			Item.Value = Value
+			UpdateText()
+		end
+
+		function Control.SetItems(Item, ListIn)
+			Item.Items = Normalize(ListIn)
+			for Index, Child in Menu:GetChildren() do
 				if Child:IsA("TextButton") then
 					Child:Destroy()
 				end
 			end
-			for Index, Item in CurrentItems do
-				local Id = type(Item) == "table" and Item.Id or Item
-				local Text = type(Item) == "table" and Item.Label or tostring(Item)
-				local OptBtn = Instance.new("TextButton")
-				OptBtn.Size = UDim2.new(1, 0, 0, 24)
-				OptBtn.LayoutOrder = Index
-				OptBtn.BackgroundColor3 = Id == Control.Value and Palette.AccentSoft or Palette.Surface
-				OptBtn.TextColor3 = Id == Control.Value and Palette.Accent or Palette.Text
-				OptBtn.TextSize = 11
-				OptBtn.Font = Enum.Font.GothamMedium
-				OptBtn.TextXAlignment = Enum.TextXAlignment.Left
-				OptBtn.TextTruncate = Enum.TextTruncate.AtEnd
-				OptBtn.Text = Text
-				OptBtn.ZIndex = 21
-				OptBtn.Parent = ListFrame
-				Corner(OptBtn, 5)
-				Padding(OptBtn, 0, 6, 0, 8)
-				OptBtn.MouseButton1Click:Connect(function()
-					Control:SetCurrent(Id, false)
-					ListFrame.Visible = false
+			for Index, Entry in Item.Items do
+				local Option = Make("TextButton", {
+					Size = UDim2.new(1, 0, 0, 28),
+					BackgroundColor3 = Theme.Control,
+					BorderSizePixel = 0,
+					AutoButtonColor = false,
+					Font = Enum.Font.Gotham,
+					Text = "  " .. Entry.Label,
+					TextColor3 = Theme.Text,
+					TextSize = 12,
+					TextXAlignment = Enum.TextXAlignment.Left
+				}, Menu)
+				Corner(Option, 6)
+				Option.MouseEnter:Connect(function()
+					Option.BackgroundColor3 = Theme.ControlHover
+				end)
+				Option.MouseLeave:Connect(function()
+					Option.BackgroundColor3 = Theme.Control
+				end)
+				Option.MouseButton1Click:Connect(function()
+					Item.Value = Entry.Id
+					UpdateText()
+					Item:SetOpen(false)
+					if Callback then
+						Callback(Entry.Id)
+					end
 				end)
 			end
-		end
-
-		function Control:SetCurrent(Id, Silent)
-			self.Value = Id
-			local Display = tostring(Id or "")
-			for Index, Item in CurrentItems do
-				local ItemId = type(Item) == "table" and Item.Id or Item
-				if ItemId == Id then
-					Display = type(Item) == "table" and Item.Label or tostring(Item)
-					break
-				end
-			end
-			SelectButton.Text = Display ~= "" and Display or "None"
-			RebuildButtons()
-			if not Silent and OnChanged then
-				OnChanged(Id)
+			UpdateText()
+			if Item.Open then
+				Item:SetOpen(true)
 			end
 		end
 
-		function Control:SetOptions(NewList, KeepId)
-			CurrentItems = {}
-			for Index, Val in NewList or {} do
-				table.insert(CurrentItems, Val)
-			end
-			local TargetId = KeepId and self.Value or nil
-			if not TargetId and #CurrentItems > 0 then
-				local First = CurrentItems[1]
-				TargetId = type(First) == "table" and First.Id or First
-			end
-			self.Value = TargetId
-			local Display = tostring(TargetId or "")
-			for Index, Item in CurrentItems do
-				local ItemId = type(Item) == "table" and Item.Id or Item
-				if ItemId == TargetId then
-					Display = type(Item) == "table" and Item.Label or tostring(Item)
-					break
-				end
-			end
-			SelectButton.Text = Display ~= "" and Display or "None"
-			RebuildButtons()
-		end
-
-		Control:SetOptions(Options or {}, false)
-		if Initial ~= nil then
-			Control:SetCurrent(Initial, true)
-		end
-
-		SelectButton.MouseButton1Click:Connect(function()
-			ListFrame.Visible = not ListFrame.Visible
+		Header.MouseButton1Click:Connect(function()
+			Control:SetOpen(not Control.Open)
 		end)
+		Control:SetItems(Options or {})
 		return Control
 	end
 
-	local function CreateMultiSelect(Page, LabelText, SelectedSet, Order)
-		local Container = Instance.new("Frame")
-		Container.Size = UDim2.new(1, 0, 0, 152)
-		Container.LayoutOrder = Order or 0
-		Container.BackgroundColor3 = Palette.Surface
-		Container.Parent = Page
-		Corner(Container, 7)
-		Stroke(Container, Palette.Border, 1)
+	function Section.MultiDropdown(Self, Parent, Label, Selected, Placeholder)
+		local Wrapper = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0
+		}, Parent)
+		Corner(Wrapper, 8)
+		Stroke(Wrapper, Theme.BorderSoft)
+		List(Wrapper, 0, false)
 
-		local Header = Instance.new("TextLabel")
-		Header.Size = UDim2.new(1, -110, 0, 24)
-		Header.Position = UDim2.new(0, 10, 0, 4)
-		Header.BackgroundTransparency = 1
-		Header.TextColor3 = Palette.Text
-		Header.TextSize = 12
-		Header.Font = Enum.Font.GothamSemibold
-		Header.TextXAlignment = Enum.TextXAlignment.Left
-		Header.Text = LabelText
-		Header.Parent = Container
+		local Header = Make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 36),
+			BackgroundTransparency = 1,
+			Text = ""
+		}, Wrapper)
+		Make("TextLabel", {
+			Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.new(0.45, -10, 1, 0),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium,
+			Text = Label,
+			TextColor3 = Theme.Text,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Header)
+		local Summary = Make("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -26, 0, 0),
+			Size = UDim2.new(0.55, -16, 1, 0),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextColor3 = Theme.Accent,
+			TextSize = 12,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Right
+		}, Header)
+		local Arrow = Make("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -10, 0.5, 0),
+			Size = UDim2.fromOffset(14, 16),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			Text = "v",
+			TextColor3 = Theme.Muted,
+			TextSize = 11
+		}, Header)
 
-		local ClearBtn = Instance.new("TextButton")
-		ClearBtn.Size = UDim2.new(0, 54, 0, 20)
-		ClearBtn.Position = UDim2.new(1, -64, 0, 6)
-		ClearBtn.BackgroundColor3 = Palette.SurfaceAlt
-		ClearBtn.TextColor3 = Palette.Muted
-		ClearBtn.TextSize = 10
-		ClearBtn.Font = Enum.Font.GothamSemibold
-		ClearBtn.Text = "Clear"
-		ClearBtn.Parent = Container
-		Corner(ClearBtn, 5)
+		local Panel = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = Theme.Sidebar,
+			BorderSizePixel = 0,
+			Visible = false
+		}, Wrapper)
+		Padding(Panel, 8, 8, 8, 8)
+		List(Panel, 6, false)
 
-		local FilterBox = Instance.new("TextBox")
-		FilterBox.Size = UDim2.new(1, -20, 0, 22)
-		FilterBox.Position = UDim2.new(0, 10, 0, 30)
-		FilterBox.BackgroundColor3 = Palette.SurfaceAlt
-		FilterBox.TextColor3 = Palette.Text
-		FilterBox.PlaceholderColor3 = Palette.Muted
-		FilterBox.PlaceholderText = "Filter by name or area..."
-		FilterBox.TextSize = 11
-		FilterBox.Font = Enum.Font.Gotham
-		FilterBox.ClearTextOnFocus = false
-		FilterBox.Text = ""
-		FilterBox.Parent = Container
-		Corner(FilterBox, 5)
-		Padding(FilterBox, 0, 6, 0, 6)
+		local SearchBox = Make("TextBox", {
+			Size = UDim2.new(1, 0, 0, 30),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0,
+			ClearTextOnFocus = false,
+			Font = Enum.Font.Gotham,
+			PlaceholderText = "Search...",
+			PlaceholderColor3 = Theme.Dim,
+			Text = "",
+			TextColor3 = Theme.Text,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Panel)
+		Corner(SearchBox, 6)
+		Stroke(SearchBox, Theme.BorderSoft)
+		Padding(SearchBox, 0, 8, 0, 8)
 
-		local Scroll = Instance.new("ScrollingFrame")
-		Scroll.Size = UDim2.new(1, -16, 1, -60)
-		Scroll.Position = UDim2.new(0, 8, 0, 56)
-		Scroll.BackgroundTransparency = 1
-		Scroll.BorderSizePixel = 0
-		Scroll.ScrollBarThickness = 3
-		Scroll.ScrollBarImageColor3 = Palette.Border
-		Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-		Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		Scroll.Parent = Container
+		local Bar = Make("Frame", {
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundTransparency = 1
+		}, Panel)
+		local AllButton = Make("TextButton", {
+			Size = UDim2.new(0.5, -3, 1, 0),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = Enum.Font.GothamBold,
+			Text = "Select shown",
+			TextColor3 = Theme.Text,
+			TextSize = 11
+		}, Bar)
+		Corner(AllButton, 6)
+		local ClearButton = Make("TextButton", {
+			Position = UDim2.new(0.5, 3, 0, 0),
+			Size = UDim2.new(0.5, -3, 1, 0),
+			BackgroundColor3 = Theme.Control,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = Enum.Font.GothamBold,
+			Text = "Clear all",
+			TextColor3 = Theme.Muted,
+			TextSize = 11
+		}, Bar)
+		Corner(ClearButton, 6)
 
-		local ListLayout = Instance.new("UIListLayout")
-		ListLayout.Padding = UDim.new(0, 3)
-		ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		ListLayout.Parent = Scroll
+		local Scroll = Make("ScrollingFrame", {
+			Size = UDim2.new(1, 0, 0, 175),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = Theme.Border,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y
+		}, Panel)
+		List(Scroll, 4, false)
 
-		local Items = {}
-		local Control = {}
+		local Control = {Items = {}, Rows = {}, Open = false}
 
-		local function RenderRows()
+		local function UpdateSummary()
+			local Names, Count = {}, 0
+			for Index, Item in Control.Items do
+				if Selected[Item.Id] then
+					Count += 1
+					if Count <= 2 then
+						table.insert(Names, Item.Label)
+					end
+				end
+			end
+			for Id in Selected do
+				local Known = false
+				for Index, Item in Control.Items do
+					if Item.Id == Id then
+						Known = true
+						break
+					end
+				end
+				if not Known then
+					Count += 1
+				end
+			end
+			if Count == 0 then
+				Summary.Text = Placeholder or "None"
+				Summary.TextColor3 = Theme.Muted
+			elseif Count <= 2 and #Names == Count then
+				Summary.Text = table.concat(Names, ", ")
+				Summary.TextColor3 = Theme.Accent
+			else
+				Summary.Text = tostring(Count) .. " selected"
+				Summary.TextColor3 = Theme.Accent
+			end
+		end
+
+		local function ApplyFilter()
+			local Query = string.lower(string.match(SearchBox.Text, "^%s*(.-)%s*$") or "")
+			for Index, Row in Control.Rows do
+				Row.Button.Visible = Query == "" or string.find(Row.Search, Query, 1, true) ~= nil
+			end
+		end
+
+		function Control.Refresh(Item)
+			for Index, Row in Item.Rows do
+				local On = Selected[Row.Id] == true
+				Row.Check.BackgroundColor3 = On and Theme.Accent or Theme.Control
+				Row.Mark.Text = On and "x" or ""
+			end
+			UpdateSummary()
+		end
+
+		function Control.SetItems(Item, ListIn)
+			Item.Items = ListIn or {}
 			for Index, Child in Scroll:GetChildren() do
 				if Child:IsA("TextButton") then
 					Child:Destroy()
 				end
 			end
-			local Query = string.lower(string.match(FilterBox.Text or "", "^%s*(.-)%s*$") or "")
-			local Shown = 0
-			for Index, Item in Items do
-				local Id = type(Item) == "table" and Item.Id or tostring(Item)
-				local Label = type(Item) == "table" and Item.Label or Id
-				local Group = type(Item) == "table" and Item.Group or ""
-				local FullText = Label .. (Group ~= "" and (" (" .. Group .. ")") or "")
-				if Query == "" or string.find(string.lower(FullText), Query, 1, true) then
-					Shown += 1
-					local Checked = SelectedSet[Id] == true
-					local RowBtn = Instance.new("TextButton")
-					RowBtn.Size = UDim2.new(1, -4, 0, 24)
-					RowBtn.LayoutOrder = Shown
-					RowBtn.BackgroundColor3 = Checked and Palette.AccentSoft or Palette.SurfaceAlt
-					RowBtn.TextColor3 = Checked and Palette.Accent or Palette.Text
-					RowBtn.TextSize = 11
-					RowBtn.Font = Checked and Enum.Font.GothamBold or Enum.Font.GothamMedium
-					RowBtn.TextXAlignment = Enum.TextXAlignment.Left
-					RowBtn.TextTruncate = Enum.TextTruncate.AtEnd
-					RowBtn.Text = (Checked and "[x] " or "[ ] ") .. FullText
-					RowBtn.Parent = Scroll
-					Corner(RowBtn, 5)
-					Padding(RowBtn, 0, 6, 0, 8)
-					RowBtn.MouseButton1Click:Connect(function()
-						if SelectedSet[Id] then
-							SelectedSet[Id] = nil
-						else
-							SelectedSet[Id] = true
-						end
-						RenderRows()
-					end)
+			table.clear(Item.Rows)
+			for Index, Entry in Item.Items do
+				local RowButton = Make("TextButton", {
+					Size = UDim2.new(1, 0, 0, 28),
+					BackgroundColor3 = Theme.Control,
+					BorderSizePixel = 0,
+					AutoButtonColor = false,
+					Text = ""
+				}, Scroll)
+				Corner(RowButton, 6)
+				local Check = Make("Frame", {
+					AnchorPoint = Vector2.new(0, 0.5),
+					Position = UDim2.new(0, 8, 0.5, 0),
+					Size = UDim2.fromOffset(16, 16),
+					BackgroundColor3 = Theme.Control,
+					BorderSizePixel = 0
+				}, RowButton)
+				Corner(Check, 4)
+				Stroke(Check, Theme.Border)
+				local Mark = Make("TextLabel", {
+					Size = UDim2.fromScale(1, 1),
+					BackgroundTransparency = 1,
+					Font = Enum.Font.GothamBold,
+					Text = "",
+					TextColor3 = Theme.Text,
+					TextSize = 11
+				}, Check)
+				local Right = Entry.Group and tostring(Entry.Group) or ""
+				Make("TextLabel", {
+					Position = UDim2.fromOffset(32, 0),
+					Size = UDim2.new(1, Right ~= "" and -122 or -40, 1, 0),
+					BackgroundTransparency = 1,
+					Font = Enum.Font.Gotham,
+					Text = tostring(Entry.Label),
+					TextColor3 = Theme.Text,
+					TextSize = 12,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					TextXAlignment = Enum.TextXAlignment.Left
+				}, RowButton)
+				if Right ~= "" then
+					Make("TextLabel", {
+						AnchorPoint = Vector2.new(1, 0),
+						Position = UDim2.new(1, -8, 0, 0),
+						Size = UDim2.fromOffset(82, 28),
+						BackgroundTransparency = 1,
+						Font = Enum.Font.Gotham,
+						Text = Right,
+						TextColor3 = Theme.Dim,
+						TextSize = 11,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+						TextXAlignment = Enum.TextXAlignment.Right
+					}, RowButton)
+				end
+				RowButton.MouseButton1Click:Connect(function()
+					if Selected[Entry.Id] then
+						Selected[Entry.Id] = nil
+					else
+						Selected[Entry.Id] = true
+					end
+					Item:Refresh()
+				end)
+				table.insert(Item.Rows, {
+					Id = Entry.Id,
+					Button = RowButton,
+					Check = Check,
+					Mark = Mark,
+					Search = string.lower(tostring(Entry.Label) .. " " .. Right .. " " .. tostring(Entry.Id))
+				})
+			end
+			Item:Refresh()
+			ApplyFilter()
+		end
+
+		Header.MouseButton1Click:Connect(function()
+			Control.Open = not Control.Open
+			Panel.Visible = Control.Open
+			Arrow.Text = Control.Open and "^" or "v"
+		end)
+		SearchBox:GetPropertyChangedSignal("Text"):Connect(ApplyFilter)
+		AllButton.MouseButton1Click:Connect(function()
+			for Index, Row in Control.Rows do
+				if Row.Button.Visible then
+					Selected[Row.Id] = true
 				end
 			end
-		end
-
-		function Control:SetItems(NewItems)
-			Items = NewItems or {}
-			RenderRows()
-		end
-		function Control:Refresh()
-			RenderRows()
-		end
-
-		ClearBtn.MouseButton1Click:Connect(function()
-			table.clear(SelectedSet)
-			RenderRows()
+			Control:Refresh()
 		end)
-		FilterBox:GetPropertyChangedSignal("Text"):Connect(RenderRows)
+		ClearButton.MouseButton1Click:Connect(function()
+			table.clear(Selected)
+			Control:Refresh()
+		end)
+		UpdateSummary()
 		return Control
 	end
 
-	local function CreateButton(Page, ButtonText, OnClick, Order, AccentKind)
-		local Btn = Instance.new("TextButton")
-		Btn.Size = UDim2.new(1, 0, 0, 30)
-		Btn.LayoutOrder = Order or 0
-		Btn.BackgroundColor3 = AccentKind == "accent" and Palette.AccentSoft or Palette.SurfaceAlt
-		Btn.TextColor3 = AccentKind == "accent" and Palette.Accent or Palette.Text
-		Btn.TextSize = 12
-		Btn.Font = Enum.Font.GothamSemibold
-		Btn.Text = ButtonText
-		Btn.Parent = Page
-		Corner(Btn, 7)
-		Stroke(Btn, AccentKind == "accent" and Palette.Accent or Palette.Border, 1)
-		Btn.MouseButton1Click:Connect(function()
-			if OnClick then
-				OnClick()
-			end
-		end)
-		return Btn
-	end
-
-	local function CreateTextBox(Page, LabelText, InitialText, OnChanged, Order)
-		local Row = Instance.new("Frame")
-		Row.Size = UDim2.new(1, 0, 0, 36)
-		Row.LayoutOrder = Order or 0
-		Row.BackgroundColor3 = Palette.Surface
-		Row.Parent = Page
-		Corner(Row, 7)
-		Stroke(Row, Palette.Border, 1)
-
-		local Label = Instance.new("TextLabel")
-		Label.Size = UDim2.new(0.42, -10, 1, 0)
-		Label.Position = UDim2.new(0, 10, 0, 0)
-		Label.BackgroundTransparency = 1
-		Label.TextColor3 = Palette.Text
-		Label.TextSize = 12
-		Label.Font = Enum.Font.GothamMedium
-		Label.TextXAlignment = Enum.TextXAlignment.Left
-		Label.Text = LabelText
-		Label.Parent = Row
-
-		local Box = Instance.new("TextBox")
-		Box.Size = UDim2.new(0.58, -10, 0, 24)
-		Box.Position = UDim2.new(0.42, 0, 0.5, -12)
-		Box.BackgroundColor3 = Palette.SurfaceAlt
-		Box.TextColor3 = Palette.Text
-		Box.TextSize = 11
-		Box.Font = Enum.Font.GothamMedium
-		Box.ClearTextOnFocus = false
-		Box.Text = tostring(InitialText or "")
-		Box.Parent = Row
-		Corner(Box, 6)
-		Stroke(Box, Palette.Border, 1)
-		Padding(Box, 0, 6, 0, 6)
-
-		local Control = {Value = Box.Text}
-		function Control:Set(Val, Silent)
-			local S = tostring(Val or "")
-			self.Value = S
-			Box.Text = S
-			if not Silent and OnChanged then
-				OnChanged(S)
-			end
-		end
-		function Control:Get()
-			return Box.Text
-		end
-		Box.FocusLost:Connect(function()
-			Control.Value = Box.Text
-			if OnChanged then
-				OnChanged(Box.Text)
-			end
-		end)
-		return Control
-	end
-
-	-- Pages
-	local HomePage = CreatePage("Home", 1)
-	local FarmPage = CreatePage("Auto Farm", 2)
-	local CombatPage = CreatePage("Combat", 3)
-	local RaidPage = CreatePage("Raid & Rush", 4)
-	local DungeonPage = CreatePage("Dungeon", 5)
-	local TravelPage = CreatePage("Travel", 6)
-	local ConfigPage = CreatePage("Configs", 7)
-
-	-- 1. Home
-	CreateSection(HomePage, "Status & Protection", 1)
-	Suite.Controls.Overlay = CreateToggle(HomePage, "Show status overlay", Suite.OverlayEnabled, function(V)
-		Suite.OverlayEnabled = V
-		Suite:UpdateStatus()
-	end, 2)
-	Suite.Controls.AntiAfk = CreateToggle(HomePage, "Anti-AFK protection", Suite.Flags.AntiAfk, function(V)
-		Suite:Set("AntiAfk", V)
-	end, 3)
-	Suite.Controls.AfkMethod = CreateDropdown(HomePage, "Anti-AFK input", {"Auto", "Touch", "Mouse"}, Suite.AfkMethod, function(V)
-		Suite.AfkMethod = V
-	end, 4)
-	CreateButton(HomePage, "Test Anti-AFK ping now", function()
-		local Ok = Suite:AntiAfkPing()
-		Suite:Notify("Anti-AFK", Ok and ("Sent ping #" .. tostring(Suite.AfkPings)) or "Ping failed on this executor", 4, Ok and "success" or "warn")
-	end, 5)
-
-	CreateSection(HomePage, "Diagnostics", 6)
-	CreateButton(HomePage, "Scan surroundings & dungeon data", function()
-		Suite:ScanDungeon()
-	end, 7)
-	CreateButton(HomePage, "Print visible GUI buttons", function()
-		Suite:PrintButtons()
-	end, 8)
-	CreateButton(HomePage, "List loaded enemies", function()
-		Suite:ListLoaded()
-	end, 9)
-
-	-- 2. Auto Farm
-	CreateSection(FarmPage, "Farming Modes", 1)
-	Suite.Switches.Mobs = CreateToggle(FarmPage, "Auto farm selected mobs", false, function(V)
-		Suite:Activate("Mobs", V)
-	end, 2)
-	Suite.Switches.Quest = CreateToggle(FarmPage, "Auto farm selected bosses", false, function(V)
-		Suite:Activate("Quest", V)
-	end, 3)
-	Suite.Switches.Bosses = CreateToggle(FarmPage, "Auto farm world bosses", false, function(V)
-		Suite:Activate("Bosses", V)
-	end, 4)
-
-	CreateSection(FarmPage, "Targets & Teleport", 5)
-	CreateButton(FarmPage, "Refresh mob & boss list", function()
-		Suite.NextRefresh = 0
-		Suite:RefreshNow()
-	end, 6, "accent")
-	Suite.Controls.MobList = CreateMultiSelect(FarmPage, "Selected Mobs", Suite.SelectedMobs, 7)
-	Suite.Controls.BossList = CreateMultiSelect(FarmPage, "Selected Bosses", Suite.SelectedBosses, 8)
-	Suite.Controls.TeleportList = CreateDropdown(FarmPage, "Teleport target", {}, nil, function(Id)
-		Suite.TeleportChoice = Id
-	end, 9)
-	CreateButton(FarmPage, "Teleport to chosen target", function()
-		Suite:TeleportTarget(Suite.TeleportChoice)
-	end, 10)
-	CreateButton(FarmPage, "Teleport to nearest selected mob", function()
-		Suite:TeleportNearest(Suite.SelectedMobs, "mobs")
-	end, 11)
-	CreateButton(FarmPage, "Teleport to nearest selected boss", function()
-		Suite:TeleportNearest(Suite.SelectedBosses, "bosses")
-	end, 12)
-
-	CreateSection(FarmPage, "Movement & Positioning", 13)
-	Suite.Controls.Depth = CreateSlider(FarmPage, "Farm depth below target", 1, 50, Suite.Depth, 0.5, " studs", function(V)
-		Suite.Depth = V
-	end, 14)
-	Suite.Controls.GroundFight = CreateToggle(FarmPage, "Ground-level boss fight", Suite.Flags.GroundFight, function(V)
-		Suite:Set("GroundFight", V)
-	end, 15)
-	Suite.Controls.Broom = CreateToggle(FarmPage, "Use broom while gliding", Suite.Flags.Broom, function(V)
-		Suite:Set("Broom", V)
-	end, 16)
-	Suite.Controls.TravelSpeed = CreateSlider(FarmPage, "Glide speed", 0, 400, Suite.TravelSpeed, 5, " /s", function(V)
-		Suite.TravelSpeed = V
-	end, 17)
-	Suite.Controls.FlyHeight = CreateSlider(FarmPage, "Glide cruise height", 0, 250, Suite.FlyHeight, 5, " studs", function(V)
-		Suite.FlyHeight = V
-	end, 18)
-	Suite.Controls.SwitchDelay = CreateSlider(FarmPage, "Next target delay", 0, 30, Suite.SwitchDelay, 0.5, "s", function(V)
-		Suite.SwitchDelay = V
-	end, 19)
-	Suite.Controls.WatchTimeout = CreateSlider(FarmPage, "Boss no-damage reset", 0, 60, Suite.WatchTimeout, 1, "s", function(V)
-		Suite.WatchTimeout = V
-	end, 20)
-
-	-- 3. Combat
-	CreateSection(CombatPage, "Aura & Aim", 1)
-	Suite.Controls.Aura = CreateToggle(CombatPage, "Kill aura (nearby enemies)", Suite.Flags.Aura, function(V)
-		Suite:Set("Aura", V)
-	end, 2)
-	Suite.Controls.AutoAim = CreateToggle(CombatPage, "Auto aim (enemies & players)", Suite.Flags.AutoAim, function(V)
-		Suite:Set("AutoAim", V)
-	end, 3)
-	Suite.Controls.AutoAimRange = CreateSlider(CombatPage, "Auto aim max range", 10, 300, Suite.AutoAimRange, 5, " studs", function(V)
-		Suite.AutoAimRange = V
-	end, 4)
-	Suite.Controls.AttackDelay = CreateSlider(CombatPage, "Extra attack delay", 0, 3, Suite.AttackDelay, 0.05, "s", function(V)
-		Suite.AttackDelay = V
-	end, 5)
-
-	CreateSection(CombatPage, "Weapon & Skills", 6)
-	Suite.Controls.Slot = CreateDropdown(CombatPage, "Weapon slot", {"Auto", "Melee", "Sword", "Grimoire"}, Suite.Slot, function(V)
-		Suite.Slot = V
-		Suite.NextEquip = 0
-	end, 7)
-	Suite.Controls.SmartSwitch = CreateToggle(CombatPage, "Smart weapon switching", Suite.Flags.SmartSwitch, function(V)
-		Suite:Set("SmartSwitch", V)
-	end, 8)
-	Suite.Controls.SmartWeapons = CreateDropdown(CombatPage, "Smart weapon pool", {"All", "GrimoireSword", "MeleeGrimoire", "SwordMelee"}, Suite.SmartWeapons, function(V)
-		Suite.SmartWeapons = V
-		Suite.SmartChoice = nil
-	end, 9)
-	Suite.Controls.Skills = CreateToggle(CombatPage, "Auto skills (Z X C V G F)", Suite.Flags.Skills, function(V)
-		Suite:Set("Skills", V)
-	end, 10)
-	Suite.Controls.SkillInput = CreateDropdown(CombatPage, "Skill input mode", {"Auto", "Keyboard", "Mobile", "Tap", "Signal"}, Suite.SkillInput, function(V)
-		Suite.SkillInput = V
-	end, 11)
-	Suite.Controls.SkillInterval = CreateSlider(CombatPage, "Skill press interval", 0.05, 1, Suite.SkillInterval, 0.01, "s", function(V)
-		Suite.SkillInterval = V
-	end, 12)
-	Suite.Controls.SkillCooldown = CreateSlider(CombatPage, "Skill cooldown estimate", 1, 30, Suite.SkillCooldown, 1, "s", function(V)
-		Suite.SkillCooldown = V
-	end, 13)
-	Suite.Controls.SpamTime = CreateSlider(CombatPage, "Weapon spam duration", 1, 15, Suite.SpamTime, 0.5, "s", function(V)
-		Suite.SpamTime = V
-	end, 14)
-	CreateButton(CombatPage, "Learn mobile skill buttons (Z X C V G F)", function()
-		Suite:StartLearn()
-	end, 15)
-	CreateButton(CombatPage, "Forget learned skill buttons", function()
-		Suite:ForgetSkillButtons()
-	end, 16)
-
-	CreateSection(CombatPage, "Union & Potions", 17)
-	Suite.Controls.Union = CreateToggle(CombatPage, "Auto Devil Union", Suite.Flags.Union, function(V)
-		Suite:Set("Union", V)
-	end, 18)
-	Suite.Controls.Potion = CreateToggle(CombatPage, "Auto health potion", Suite.Flags.Potion, function(V)
-		Suite:Set("Potion", V)
-	end, 19)
-	Suite.Controls.PotionLow = CreateSlider(CombatPage, "Drink below HP %", 5, 90, Suite.PotionLow, 5, "%", function(V)
-		Suite.PotionLow = V
-	end, 20)
-	Suite.Controls.PotionStop = CreateSlider(CombatPage, "Stop drinking at HP %", 20, 100, Suite.PotionStop, 5, "%", function(V)
-		Suite.PotionStop = V
-	end, 21)
-
-	-- 4. Raid & Rush
-	CreateSection(RaidPage, "Auto Raid", 1)
-	Suite.Switches.Raid = CreateToggle(RaidPage, "Auto raid farm", false, function(V)
-		Suite:Activate("Raid", V)
-	end, 2)
-	Suite.Controls.RaidStart = CreateToggle(RaidPage, "Auto start raid", Suite.Flags.RaidStart, function(V)
-		Suite:Set("RaidStart", V)
-	end, 3)
-	Suite.Controls.RaidRepeat = CreateToggle(RaidPage, "Repeat raids automatically", Suite.Flags.RaidRepeat, function(V)
-		Suite:Set("RaidRepeat", V)
-	end, 4)
-	Suite.Controls.RaidName = CreateTextBox(RaidPage, "Raid name", Suite.RaidName, function(V)
-		Suite.RaidName = V
-	end, 5)
-	Suite.Controls.RaidDepth = CreateSlider(RaidPage, "Raid depth below enemy", 0, 20, Suite.RaidDepth, 0.5, " studs", function(V)
-		Suite.RaidDepth = V
-	end, 6)
-	CreateButton(RaidPage, "Save Rhoswen spot here", function()
-		Suite:SaveRaidSpot(true)
-	end, 7)
-	CreateButton(RaidPage, "Save raid circle spot here", function()
-		Suite:SaveCircleSpot()
-	end, 8)
-
-	CreateSection(RaidPage, "Boss Rush", 9)
-	Suite.Switches.BossRush = CreateToggle(RaidPage, "Boss Rush farm", false, function(V)
-		Suite:Activate("BossRush", V)
-	end, 10)
-	Suite.Controls.RushEnter = CreateToggle(RaidPage, "Auto enter & climb Spire", Suite.Flags.RushEnter, function(V)
-		Suite:Set("RushEnter", V)
-	end, 11)
-	Suite.Controls.RushSpend = CreateToggle(RaidPage, "Auto spend crests at cap", Suite.Flags.RushSpend, function(V)
-		Suite:Set("RushSpend", V)
-	end, 12)
-	Suite.Controls.CrestCap = CreateSlider(RaidPage, "Crest spend threshold", 500, 20000, Suite.CrestCap, 250, "", function(V)
-		Suite.CrestCap = V
-	end, 13)
-	CreateButton(RaidPage, "Save Spire door spot here", function()
-		Suite:SaveDoorSpot()
-	end, 14)
-	Suite.Controls.RushList = CreateMultiSelect(RaidPage, "Rush Boss Filter (empty = all)", Suite.SelectedRush, 15)
-	Suite.Controls.Shop = CreateToggle(RaidPage, "Auto buy selected shop items", Suite.Flags.Shop, function(V)
-		Suite:Set("Shop", V)
-	end, 16)
-	Suite.Controls.ShopList = CreateMultiSelect(RaidPage, "Trophy Hall Shop Items", Suite.SelectedShop, 17)
-
-	-- 5. Dungeon & Abyss
-	CreateSection(DungeonPage, "Starless Well & Abyss", 1)
-	Suite.Switches.Dungeon = CreateToggle(DungeonPage, "Auto Starless Well", false, function(V)
-		Suite:Activate("Dungeon", V)
-	end, 2)
-	Suite.Switches.Abyss = CreateToggle(DungeonPage, "Auto Abyss", false, function(V)
-		Suite:Activate("Abyss", V)
-	end, 3)
-	Suite.Controls.Chests = CreateToggle(DungeonPage, "Auto open nearby chests", Suite.Flags.Chests, function(V)
-		Suite:Set("Chests", V)
-	end, 4)
-	Suite.Controls.ChestRange = CreateSlider(DungeonPage, "Chest search radius", 20, 600, Suite.ChestRange, 10, " studs", function(V)
-		Suite.ChestRange = V
-	end, 5)
-	CreateButton(DungeonPage, "Save Starless Well door spot here", function()
-		Suite:SaveDgDoor()
-	end, 6)
-	CreateButton(DungeonPage, "Show screen hints now", function()
-		Suite:ShowHints()
-	end, 7)
-
-	CreateSection(DungeonPage, "Spy & Debug Logs", 8)
-	CreateButton(DungeonPage, "Start remote spy", function()
-		Suite:SpyStart()
-	end, 9)
-	CreateButton(DungeonPage, "Copy spy log", function()
-		Suite:SpyCopy()
-	end, 10)
-	CreateButton(DungeonPage, "Clear spy log", function()
-		Suite:SpyClear()
-	end, 11)
-	Suite.Controls.BossDebug = CreateToggle(DungeonPage, "Boss debug logging", Suite.BossDebug, function(V)
-		Suite.BossDebug = V
-		if V then
-			Suite:DebugStart()
-		else
-			Suite:DebugStop()
-		end
-	end, 12)
-
-	-- 6. Travel
-	CreateSection(TravelPage, "Kingdom Teleport", 1)
-	Suite.Controls.ReloadOnTeleport = CreateToggle(TravelPage, "Auto-reload script on teleport", true, function(V)
-		Suite.ReloadOnTeleport = V
-	end, 2)
-	for Index, Kingdom in Suite.Kingdoms do
-		CreateButton(TravelPage, "Travel to " .. Kingdom .. " Kingdom", function()
-			Suite:GoKingdom(Kingdom)
-		end, 2 + Index)
-	end
-	CreateButton(TravelPage, "Dump travel & realm data", function()
-		Suite:PrintTravelData()
-	end, 10)
-
-	-- 7. Configs
-	CreateSection(ConfigPage, "Saved Profiles", 1)
-	local ConfigNameBox = CreateTextBox(ConfigPage, "Profile name", Suite.ConfigChoice or "Default", function(V)
-		Suite.ConfigChoice = V
-	end, 2)
-	Suite.Controls.ConfigList = CreateDropdown(ConfigPage, "Saved profiles", Suite:ConfigNames(), Suite.ConfigChoice, function(V)
-		Suite.ConfigChoice = V
-		if V then
-			ConfigNameBox:Set(V, true)
-		end
-	end, 3)
-
-	local function RefreshConfigDropdown(SelectName)
-		local Names = Suite:ConfigNames()
-		Suite.Controls.ConfigList:SetOptions(Names, false)
-		if SelectName then
-			Suite.ConfigChoice = SelectName
-			Suite.Controls.ConfigList:SetCurrent(SelectName, true)
-			ConfigNameBox:Set(SelectName, true)
-		end
-	end
-
-	CreateButton(ConfigPage, "Save profile", function()
-		local Clean = Suite:ConfigName(ConfigNameBox:Get())
-		if not Clean then
-			Suite:Notify("Config", "Enter a valid profile name first.", 4, "warn")
-			return
-		end
-		local Ok = Suite:ConfigWrite(Clean, Suite:ConfigSnapshot())
-		RefreshConfigDropdown(Clean)
-		Suite:Notify("Config", Ok and ("Saved profile \"" .. Clean .. "\"") or "Failed to save profile", 5, Ok and "success" or "error")
-	end, 4, "accent")
-	CreateButton(ConfigPage, "Load profile", function()
-		local Clean = Suite:ConfigName(ConfigNameBox:Get()) or Suite.ConfigChoice
-		if not Clean then
-			Suite:Notify("Config", "Pick or type a profile name first.", 4, "warn")
-			return
-		end
-		local Data = Suite:ConfigRead(Clean)
-		if not Data then
-			Suite:Notify("Config", "Profile \"" .. Clean .. "\" not found.", 5, "warn")
-			return
-		end
-		local Ok, Err = pcall(Suite.ConfigApply, Suite, Data)
-		Suite:Notify("Config", Ok and ("Loaded profile \"" .. Clean .. "\"") or ("Error: " .. tostring(Err)), 5, Ok and "success" or "error")
-	end, 5)
-	CreateButton(ConfigPage, "Set as default startup profile", function()
-		local Clean = Suite:ConfigName(ConfigNameBox:Get()) or Suite.ConfigChoice
-		if not Clean then
-			Suite:Notify("Config", "Pick or type a profile name first.", 4, "warn")
-			return
-		end
-		Suite:DefaultWrite(Clean)
-		Suite:Notify("Config", "Set \"" .. Clean .. "\" as default profile.", 5, "success")
-	end, 6)
-	CreateButton(ConfigPage, "Delete profile", function()
-		local Clean = Suite:ConfigName(ConfigNameBox:Get()) or Suite.ConfigChoice
-		if not Clean then
-			return
-		end
-		Suite:ConfigDelete(Clean)
-		RefreshConfigDropdown(nil)
-		Suite:Notify("Config", "Deleted profile \"" .. Clean .. "\"", 4, "info")
-	end, 7)
-
-	Suite.Gui = ScreenGui
-	return ScreenGui
+	return Section
 end
 
-BuildGui()
+-- Build the tabs ------------------------------------------------------------
+local Home = CreateTab("Home")
+local Farm = CreateTab("Auto Farm")
+local Combat = CreateTab("Combat")
+local Teleport = CreateTab("Teleport")
+local Config = CreateTab("Config")
 
+local Overview = Home:Card("Overview", "Pick the mobs or bosses you want in Auto Farm, then turn on Auto Farm Mobs or Auto Farm Bosses.")
+local StatusText = Home:Label(Overview, "Status: loading")
+local RealmText = Home:Label(Overview, "Kingdom: loading")
+local CountText = Home:Label(Overview, "Loaded targets: 0")
+Home:Button(Overview, "Refresh mob list", "primary", function()
+	Suite:RefreshNow()
+end)
+Home:Button(Overview, "Scan surroundings (copy report)", nil, function()
+	Suite:ScanDungeon()
+end)
+
+local SpyCard = Home:Card("Remote spy", "Records what the game sends and receives for dungeons. Press Start, enter The Starless Well by hand, clear one room, then press Copy spy log and paste it into the chat.")
+Home:Button(SpyCard, "Start remote spy", "primary", function()
+	Suite:SpyStart()
+end)
+Home:Button(SpyCard, "Copy spy log", nil, function()
+	Suite:SpyCopy()
+end)
+Home:Button(SpyCard, "Clear spy log", nil, function()
+	Suite:SpyClear()
+end)
+Suite.Controls.WatchButtons = Home:Toggle(SpyCard, "Log screen buttons while spy is on", false, function(State)
+	Suite.WatchButtons = State
+	Suite.ButtonSeen = nil
+end)
+Home:Button(SpyCard, "Print visible buttons (F9)", nil, function()
+	Suite:PrintButtons()
+end)
+
+local Display = Home:Card("Display", "RightShift toggles the window. Drag the title bar to move it, or the bottom-right corner to resize.")
+Suite.Controls.Overlay = Home:Toggle(Display, "Show status overlay", Suite.OverlayEnabled, function(State)
+	Suite.OverlayEnabled = State
+	StatusLabel.Visible = State and (Suite.Flags.Farm or Suite.Flags.Aura or not Suite.NativeReady)
+end)
+Home:Button(Display, "Hide window", nil, function()
+	SetWindowVisible(false)
+end)
+Home:Button(Display, "Unload script", "danger", function()
+	Suite:Destroy()
+end)
+
+local SelectedCard = Farm:Card("Selected mobs & bosses", "Only ticked targets are farmed. When none of them is alive around you, it travels to the next one in the list.")
+Suite.Controls.MobList = Farm:MultiDropdown(SelectedCard, "Mobs", Suite.SelectedMobs, "No mobs selected")
+Suite.Controls.BossList = Farm:MultiDropdown(SelectedCard, "Bosses", Suite.SelectedBosses, "No bosses selected")
+Suite.Switches.Mobs = Farm:Toggle(SelectedCard, "Auto Farm Mobs", Suite.Flags.Farm and Suite.Mode == "Mobs", function(State)
+	Suite:Activate("Mobs", State)
+end)
+Suite.Switches.Bosses = Farm:Toggle(SelectedCard, "Auto Farm Bosses", Suite.Flags.Farm and Suite.Mode == "Bosses", function(State)
+	Suite:Activate("Bosses", State)
+end)
+Suite.Controls.SwitchDelay = Farm:Slider(SelectedCard, "Delay before moving to next target (s)", {Min = 0, Max = 30, Step = 0.5, Default = Suite.SwitchDelay, Format = "%.1fs"}, function(Value)
+	Suite.SwitchDelay = Value
+end)
+Suite.Controls.GroundFight = Farm:Toggle(SelectedCard, "Stay on the ground on big bosses", Suite.Flags.GroundFight, function(State)
+	Suite:Set("GroundFight", State)
+end)
+Suite.Controls.Broom = Farm:Toggle(SelectedCard, "Fly on broom between targets", Suite.Flags.Broom, function(State)
+	Suite:Set("Broom", State)
+end)
+Suite.Controls.FlyHeight = Farm:Slider(SelectedCard, "Broom flight height (studs)", {Min = 0, Max = 300, Step = 10, Default = Suite.FlyHeight, Format = "%d"}, function(Value)
+	Suite.FlyHeight = Value
+end)
+Suite.Controls.TravelSpeed = Farm:Slider(SelectedCard, "Travel speed (studs/s, 0 = instant)", {Min = 0, Max = 400, Step = 10, Default = Suite.TravelSpeed, Format = "%d"}, function(Value)
+	Suite.TravelSpeed = Value
+end)
+Suite.Controls.WatchTimeout = Farm:Slider(SelectedCard, "Boss no-damage reset (s, 0 = off)", {Min = 0, Max = 60, Step = 5, Default = Suite.WatchTimeout, Format = "%ds"}, function(Value)
+	Suite.WatchTimeout = Value
+end)
+Farm:Button(SelectedCard, "Forget saved boss positions", nil, function()
+	Suite:ForgetKnownTargets()
+	Suite:Notify("Targets", "Cleared saved boss positions.", 4, "success")
+end)
+Suite.Controls.BossDebug = Farm:Toggle(SelectedCard, "Record boss debug log", false, function(State)
+	Suite.BossDebug = State
+	if State then
+		Suite:DebugStart()
+	else
+		Suite:DebugStop()
+	end
+end)
+Farm:Button(SelectedCard, "Copy debug log", nil, function()
+	Suite:SpyCopy()
+end)
+
+local RushCard = Farm:Card("Boss Rush (dungeon)", "Walks up to the Gauntlet Spire door, enters and climbs the last chapter, fights the boss, and repeats.")
+Suite.Controls.RushEnter = Farm:Toggle(RushCard, "Enter and repeat automatically", Suite.Flags.RushEnter, function(State)
+	Suite:Set("RushEnter", State)
+end)
+Suite.Controls.RushList = Farm:MultiDropdown(RushCard, "Dungeon bosses (manual mode)", Suite.SelectedRush, "Auto (all non-map bosses)")
+Suite.Switches.BossRush = Farm:Toggle(RushCard, "Auto Boss Rush", Suite.Flags.Farm and Suite.Mode == "BossRush", function(State)
+	Suite:Activate("BossRush", State)
+end)
+Farm:Button(RushCard, "Save door spot here", nil, function()
+	Suite:SaveDoorSpot()
+end)
+Suite.Controls.RushSpend = Farm:Toggle(RushCard, "Spend crests at Brannoc when full", Suite.Flags.RushSpend, function(State)
+	Suite:Set("RushSpend", State)
+end)
+Suite.Controls.CrestCap = Farm:Slider(RushCard, "Crest cap", {Min = 500, Max = 5000, Step = 250, Default = Suite.CrestCap, Format = "%d"}, function(Value)
+	Suite.CrestCap = Value
+end)
+Suite.Controls.ShopList = Farm:MultiDropdown(RushCard, "Shop items to buy", Suite.SelectedShop, "None selected")
+Farm:Button(RushCard, "Refresh shop items", nil, function()
+	Suite:ShopRequest()
+	Suite:Notify("Shop", "Asked Brannoc for his shop list.", 4, "success")
+end)
+Suite.Controls.Shop = Farm:Toggle(RushCard, "Auto-buy anytime (not just at cap)", Suite.Flags.Shop, function(State)
+	Suite:Set("Shop", State)
+end)
+
+local RaidCard = Farm:Card("Auto Raid", "Talks to Warden Rhoswen Ashe, starts the raid you picked in-game, stands in the circle, clears every wave, leaves through the portal and repeats.")
+Suite.Switches.Raid = Farm:Toggle(RaidCard, "Auto Raid", Suite.Flags.Farm and Suite.Mode == "Raid", function(State)
+	Suite:Activate("Raid", State)
+end)
+Suite.Controls.RaidStart = Farm:Toggle(RaidCard, "Talk to Rhoswen and start automatically", Suite.Flags.RaidStart, function(State)
+	Suite:Set("RaidStart", State)
+end)
+Suite.Controls.RaidRepeat = Farm:Toggle(RaidCard, "Repeat raids", Suite.Flags.RaidRepeat, function(State)
+	Suite:Set("RaidRepeat", State)
+end)
+Suite.Controls.RaidDepth = Farm:Slider(RaidCard, "Raid depth below enemy (0 = same height)", {Min = 0, Max = 20, Step = 0.5, Default = Suite.RaidDepth, Format = "%.1f"}, function(Value)
+	Suite.RaidDepth = Value
+end)
+Farm:Button(RaidCard, "Save Rhoswen spot here", nil, function()
+	Suite:SaveRaidSpot(true)
+end)
+Farm:Button(RaidCard, "Save circle spot here", nil, function()
+	Suite:SaveCircleSpot()
+end)
+Farm:Button(RaidCard, "List loaded enemies (F9)", nil, function()
+	Suite:ListLoaded()
+end)
+
+local DungeonCard = Farm:Card("Auto Dungeon (The Starless Well)", "Enters at the well door, clears every floor (mobs, keys, chests, levers, mirrors, lantern), kills the boss, loots and repeats.")
+Suite.Switches.Dungeon = Farm:Toggle(DungeonCard, "Auto Dungeon", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(State)
+	Suite:Activate("Dungeon", State)
+end)
+Farm:Button(DungeonCard, "Save door spot here", nil, function()
+	Suite:SaveDgDoor()
+end)
+
+local AbyssCard = Farm:Card("Auto Abyss", "Enter the Abyss yourself, then turn this on. Clears each floor, picks a card, and moves on. Stops on challenge floors so you can finish them.")
+Suite.Switches.Abyss = Farm:Toggle(AbyssCard, "Auto Abyss", Suite.Flags.Farm and Suite.Mode == "Abyss", function(State)
+	Suite:Activate("Abyss", State)
+end)
+
+local QuestCard = Farm:Card("Auto Quest", "Accepts unlocked city kill quests and farms them. Uses the same depth setting.")
+Suite.Switches.Quest = Farm:Toggle(QuestCard, "Auto Quest", Suite.Flags.Farm and Suite.Mode == "Quest", function(State)
+	Suite:Activate("Quest", State)
+end)
+Suite.Controls.Bosses = Farm:Toggle(QuestCard, "Include boss quests", Suite.Flags.Bosses, function(State)
+	Suite:Set("Bosses", State)
+end)
+
+local AfkCard = Farm:Card("Anti AFK", "Sends a tiny input every 5 minutes (and whenever Roblox flags you idle) so you do not get kicked.")
+Suite.Controls.AntiAfk = Farm:Toggle(AfkCard, "Anti AFK", Suite.Flags.AntiAfk, function(State)
+	Suite:Set("AntiAfk", State)
+end)
+Suite.Controls.AfkMethod = Farm:Dropdown(AfkCard, "AFK input", {"Auto", "Touch", "Mouse"}, Suite.AfkMethod, function(Choice)
+	Suite.AfkMethod = Choice
+end)
+
+local CombatCard = Combat:Card("Combat & positioning", "Attacks use the game's native combat controller and stay within weapon reach.")
+Suite.Controls.Aura = Combat:Toggle(CombatCard, "Kill Aura", Suite.Flags.Aura, function(State)
+	Suite:Set("Aura", State)
+end)
+Suite.Controls.AutoAim = Combat:Toggle(CombatCard, "Auto aim (when you attack manually)", Suite.Flags.AutoAim, function(State)
+	Suite:Set("AutoAim", State)
+end)
+Suite.Controls.AutoAimRange = Combat:Slider(CombatCard, "Auto aim range (studs)", {Min = 15, Max = 300, Step = 5, Default = Suite.AutoAimRange, Format = "%d"}, function(Value)
+	Suite.AutoAimRange = Value
+end)
+Suite.Controls.Slot = Combat:Dropdown(CombatCard, "Weapon slot", {"Auto", "Melee", "Sword", "Grimoire"}, Suite.Slot, function(Choice)
+	Suite.Slot = Choice
+	Suite.NextEquip = 0
+end)
+Suite.Controls.Depth = Combat:Slider(CombatCard, "Depth below target (studs)", {Min = 1, Max = 50, Step = 0.5, Default = Suite.Depth, Format = "%.1f"}, function(Value)
+	Suite:SetDepth(Value)
+end)
+Suite.Controls.AttackDelay = Combat:Slider(CombatCard, "Extra attack delay (s)", {Min = 0, Max = 3, Step = 0.05, Default = Suite.AttackDelay, Format = "%.2fs"}, function(Value)
+	Suite.AttackDelay = Value
+end)
+Suite.Controls.Potion = Combat:Toggle(CombatCard, "Auto health potion", Suite.Flags.Potion, function(State)
+	Suite:Set("Potion", State)
+end)
+Suite.Controls.PotionLow = Combat:Slider(CombatCard, "Use potion at health %", {Min = 5, Max = 90, Step = 5, Default = Suite.PotionLow, Format = "%d%%"}, function(Value)
+	Suite.PotionLow = Value
+end)
+Suite.Controls.PotionStop = Combat:Slider(CombatCard, "Stop drinking at health %", {Min = 20, Max = 100, Step = 5, Default = Suite.PotionStop, Format = "%d%%"}, function(Value)
+	Suite.PotionStop = Value
+end)
+
+local SkillCard = Combat:Card("Auto skills & weapon rotation", "Spams Z / X / C / V / G / F on the target. Smart weapon switching holds each weapon for a few seconds to use its skills, then switches to the next weapon.")
+Suite.Controls.Skills = Combat:Toggle(SkillCard, "Auto Skills (Z X C V G F)", Suite.Flags.Skills, function(State)
+	Suite:Set("Skills", State)
+end)
+Suite.Controls.Union = Combat:Toggle(SkillCard, "Auto Devil Union (when ready)", Suite.Flags.Union, function(State)
+	Suite:Set("Union", State)
+end)
+Suite.Controls.SmartSwitch = Combat:Toggle(SkillCard, "Smart weapon switching", Suite.Flags.SmartSwitch, function(State)
+	Suite:Set("SmartSwitch", State)
+	Suite.NextEquip = 0
+end)
+Suite.Controls.SmartWeapons = Combat:Dropdown(SkillCard, "Weapons in rotation", {
+	{Id = "All", Label = "Grimoire + Sword + Melee"},
+	{Id = "GrimoireSword", Label = "Grimoire + Sword only"},
+	{Id = "MeleeGrimoire", Label = "Melee + Grimoire only"},
+	{Id = "SwordMelee", Label = "Sword + Melee only"}
+}, Suite.SmartWeapons, function(Choice)
+	Suite.SmartWeapons = Choice
+	Suite.SmartChoice = nil
+	Suite.NextEquip = 0
+end)
+Suite.Controls.SpamTime = Combat:Slider(SkillCard, "Seconds on each weapon", {Min = 1, Max = 12, Step = 0.5, Default = Suite.SpamTime, Format = "%.1fs"}, function(Value)
+	Suite.SpamTime = Value
+end)
+Suite.Controls.SkillCooldown = Combat:Slider(SkillCard, "Weapon rest time (s)", {Min = 1, Max = 30, Step = 1, Default = Suite.SkillCooldown, Format = "%ds"}, function(Value)
+	Suite.SkillCooldown = Value
+end)
+Suite.Controls.SkillInterval = Combat:Slider(SkillCard, "Skill spam delay (s)", {Min = 0.05, Max = 1, Step = 0.01, Default = Suite.SkillInterval, Format = "%.2fs"}, function(Value)
+	Suite.SkillInterval = Value
+end)
+Suite.Controls.SkillInput = Combat:Dropdown(SkillCard, "Skill input mode", {"Auto", "Keyboard", "Mobile", "Tap", "Signal"}, Suite.SkillInput, function(Choice)
+	Suite.SkillInput = Choice
+	Suite.NextButtonScan = 0
+end)
+Combat:Button(SkillCard, "Learn mobile skill buttons (tap Z X C V G F)", "primary", function()
+	Suite:StartLearn()
+end)
+Combat:Button(SkillCard, "Forget learned skill buttons", nil, function()
+	Suite:ForgetSkillButtons()
+end)
+
+local TeleportCard = Teleport:Card("Target teleport", "Move to any mob or boss in this kingdom (live spawn if loaded, otherwise its spawn area).")
+Suite.Controls.TeleportList = Teleport:Dropdown(TeleportCard, "Destination", {}, nil, function(Choice)
+	Suite.TeleportChoice = Choice
+end)
+Teleport:Button(TeleportCard, "Teleport to selected", "primary", function()
+	Suite:TeleportTarget(Suite.TeleportChoice)
+end)
+Teleport:Button(TeleportCard, "Teleport to nearest selected mob", nil, function()
+	Suite:TeleportNearest(Suite.SelectedMobs, "mobs")
+end)
+Teleport:Button(TeleportCard, "Teleport to nearest selected boss", nil, function()
+	Suite:TeleportNearest(Suite.SelectedBosses, "bosses")
+end)
+
+local KingdomCard = Teleport:Card("Kingdom travel", "Travels to another kingdom (same as talking to a Border Envoy). Reloads the script after you arrive.")
+for Index, Kingdom in Suite.Kingdoms do
+	Teleport:Button(KingdomCard, "Go to " .. Kingdom .. " Kingdom", Kingdom == "Clover" and "primary" or nil, function()
+		Suite:GoKingdom(Kingdom)
+	end)
+end
+Suite.Controls.ReloadOnTeleport = Teleport:Toggle(KingdomCard, "Auto-reload script after teleport", true, function(State)
+	Suite.ReloadOnTeleport = State
+end)
+
+local ConfigCard = Config:Card("Configurations", "Save or load your target selections, sliders, weapon slot, and combat toggles.")
+local NameInput = Config:Input(ConfigCard, "Config name (letters, numbers, spaces)", "default")
+local ConfigList = Config:Dropdown(ConfigCard, "Saved configs", Suite:ConfigNames(), nil, function(Choice)
+	Suite.ConfigChoice = Choice
+	NameInput.Text = Choice
+end)
+Suite.Controls.ConfigList = ConfigList
+
+local function RefreshConfigs(Select)
+	local Names = Suite:ConfigNames()
+	ConfigList:SetItems(Names)
+	if Select and table.find(Names, Select) then
+		Suite.ConfigChoice = Select
+		ConfigList:SetCurrent(Select)
+	elseif #Names > 0 and not table.find(Names, Suite.ConfigChoice) then
+		Suite.ConfigChoice = Names[1]
+		ConfigList:SetCurrent(Names[1])
+	elseif #Names == 0 then
+		Suite.ConfigChoice = nil
+		ConfigList:SetCurrent(nil)
+	end
+end
+RefreshConfigs()
+
+Config:Button(ConfigCard, "Save config", "primary", function()
+	local Name = Suite:ConfigName(NameInput.Text) or Suite.ConfigChoice
+	if not Name then
+		Suite:Notify("Config", "Enter a config name first.", 4, "warn")
+		return
+	end
+	if Suite:ConfigWrite(Name, Suite:ConfigSnapshot()) then
+		NameInput.Text = Name
+		RefreshConfigs(Name)
+		Suite:Notify("Config", "Saved "" .. Name .. "".", 4, "success")
+	else
+		Suite:Notify("Config", "Could not save "" .. Name .. "".", 5, "error")
+	end
+end)
+
+Config:Button(ConfigCard, "Load selected config", nil, function()
+	local Name = Suite.ConfigChoice or Suite:ConfigName(NameInput.Text)
+	if not Name then
+		Suite:Notify("Config", "Select a config to load.", 4, "warn")
+		return
+	end
+	local Data = Suite:ConfigRead(Name)
+	if not Data then
+		Suite:Notify("Config", "Config "" .. Name .. "" was not found.", 5, "error")
+		return
+	end
+	local Ok, Failure = pcall(Suite.ConfigApply, Suite, Data)
+	if Ok then
+		Suite:Notify("Config", "Loaded "" .. Name .. "".", 4, "success")
+	else
+		Suite:Notify("Config", "Loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
+	end
+end)
+
+Config:Button(ConfigCard, "Set as default (load on start)", nil, function()
+	local Name = Suite.ConfigChoice or Suite:ConfigName(NameInput.Text)
+	if not Name then
+		Suite:Notify("Config", "Select a config first.", 4, "warn")
+		return
+	end
+	if not Suite:ConfigRead(Name) then
+		Suite:Notify("Config", "Save "" .. Name .. "" first.", 5, "warn")
+		return
+	end
+	Suite:DefaultWrite(Name)
+	Suite:Notify("Config", """ .. Name .. "" will load by itself whenever you execute the script.", 6, "success")
+end)
+
+Config:Button(ConfigCard, "Clear default config", nil, function()
+	Suite:DefaultWrite(nil)
+	Suite:Notify("Config", "Cleared the default config.", 4, "success")
+end)
+
+Config:Button(ConfigCard, "Delete selected config", "danger", function()
+	local Name = Suite.ConfigChoice or Suite:ConfigName(NameInput.Text)
+	if not Name then
+		Suite:Notify("Config", "Select a config to delete.", 4, "warn")
+		return
+	end
+	if Suite:ConfigDelete(Name) then
+		if Suite:DefaultRead() == Name then
+			Suite:DefaultWrite(nil)
+		end
+		RefreshConfigs()
+		Suite:Notify("Config", "Deleted "" .. Name .. "".", 4, "success")
+	else
+		Suite:Notify("Config", "Could not delete "" .. Name .. "".", 5, "error")
+	end
+end)
+
+if Preferences and Preferences.Visible == false then
+	SetWindowVisible(false)
+end
+
+Suite:LoadSkillButtons()
+Suite:LoadKnownTargets()
+Suite:LoadRaidSettings()
+Suite:LoadDefaultConfig()
+
+-- Keep the Home tab summary fresh -------------------------------------------
+local NextSummary = 0
 table.insert(Suite.Connections, RunService.Heartbeat:Connect(function()
 	Suite:Step()
-	Suite:UpdateStatus()
+	if Suite.Dead or os.clock() < NextSummary then
+		return
+	end
+	NextSummary = os.clock() + 0.5
+	StatusText.Text = "Status: " .. tostring(Suite.Status) .. " | " .. tostring(Suite.CombatStatus)
+	if Suite.NativeReady then
+		local Count = 0
+		for Model in Suite.Enemies do
+			Count += 1
+		end
+		RealmText.Text = "Kingdom: " .. tostring(Suite.Native.Realm.current())
+		CountText.Text = string.format("Loaded targets: %d | Selected mobs: %d | Selected bosses: %d", Count, (function()
+			local Total = 0
+			for Id in Suite.SelectedMobs do
+				Total += 1
+			end
+			return Total
+		end)(), (function()
+			local Total = 0
+			for Id in Suite.SelectedBosses do
+				Total += 1
+			end
+			return Total
+		end)())
+	else
+		RealmText.Text = "Kingdom: waiting for native systems"
+		CountText.Text = Suite.NativeStatus
+	end
 end))
