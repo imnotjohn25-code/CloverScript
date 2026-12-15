@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-13.82",
+	Version = "2026-12-15.83",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3328,6 +3328,8 @@ function Suite.ConfigDelete(Self, Name)
 	return true
 end
 
+-- Controls that are not saved in a config (debug tools and the position of the floating button).
+Suite.ConfigSkip = {BossDebug = true, WatchButtons = true, LauncherX = true, LauncherY = true}
 Suite.ConfigFlagKeys = {"Broom", "GroundFight", "RushSpend", "Potion", "Shop", "Union", "AutoAim", "RushEnter"}
 Suite.ConfigNumberKeys = {"FlyHeight", "SpamTime", "CrestCap", "PotionLow", "PotionStop", "AutoAimRange", "RaidDepth"}
 
@@ -3409,8 +3411,20 @@ function Suite.ConfigSnapshot(Self)
 	for Index, Key in Self.ConfigNumberKeys do
 		Numbers[Key] = Self[Key]
 	end
+	-- Every on/off switch and slider in the menu, by its control name (Chests, AutoAim, AutoAimRange ...).
+	local Auto = {}
+	for Key, Control in Self.Controls do
+		if type(Control) == "table" and not Self.ConfigSkip[Key] then
+			local Value = rawget(Control, "Value")
+			if type(Value) == "boolean" or type(Value) == "number" then
+				Auto[Key] = Value
+			end
+		end
+	end
 	return {
-		Version = 2,
+		Version = 3,
+		Auto = Auto,
+		AfkMethod = Self.AfkMethod,
 		ExtraFlags = Extra,
 		ExtraNumbers = Numbers,
 		SmartWeapons = Self.SmartWeapons,
@@ -3437,6 +3451,31 @@ end
 
 function Suite.ConfigApply(Self, Data)
 	local Controls = Self.Controls
+	-- Every saved switch and slider first, each one on its own so one problem never stops the rest.
+	if type(Data.Auto) == "table" then
+		for Key, Value in Data.Auto do
+			local Control = Controls[Key]
+			if Control and not Self.ConfigSkip[Key] and (type(Value) == "boolean" or type(Value) == "number") then
+				local Ok, Why = pcall(function()
+					Control:Set(Value)
+					if type(Value) == "number" and type(Self[Key]) == "number" then
+						Self[Key] = Control:Get()
+					elseif type(Value) == "boolean" and type(Self.Flags[Key]) == "boolean" then
+						Self.Flags[Key] = Value
+					end
+				end)
+				if not Ok then
+					Self:DebugLog("config: could not set " .. tostring(Key) .. ": " .. tostring(Why))
+				end
+			end
+		end
+	end
+	if type(Data.AfkMethod) == "string" then
+		Self.AfkMethod = Data.AfkMethod
+		pcall(function()
+			Controls.AfkMethod:SetCurrent(Data.AfkMethod)
+		end)
+	end
 	if Data.Aura ~= nil then
 		Controls.Aura:Set(Data.Aura == true)
 	end
