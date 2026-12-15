@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.84",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, AimLock = false, AimWall = true, AimHold = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
+	Version = "2026-12-15.83",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -100,10 +100,6 @@ local Suite = {
 	Depth = 5,
 	RaidDepth = 0,
 	AutoAimRange = 80,
-	AimMode = "Nearest",
-	AimSmooth = 35,
-	AimFov = 360,
-	AimLead = 0.1,
 	Native = {},
 	Connections = {},
 	Enemies = {},
@@ -693,7 +689,7 @@ function Suite.CancelWork(Self)
 end
 
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "AimLock" and Key ~= "AimWall" and Key ~= "AimHold" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" and Key ~= "Potion" then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" and Key ~= "Potion" then
 		return
 	end
 	Self.Flags[Key] = Value == true
@@ -842,9 +838,16 @@ function Suite.LoadNative(Self)
 				if Player:GetAttribute("Dungeon") ~= nil then
 					Range = math.max(Range, 250)
 				end
-				local Record, Point = Self:PickAimTarget(Root.Position, Range, Self.AimMode, Self.AimFov, Self.Flags.AimWall)
-				if Record and Point then
-					return Point
+				local Loose = Self.LooseEnemies
+				Self.LooseEnemies = true
+				local Record = Self:FindAnyEnemy(Root.Position, Range, false)
+				if not Record then
+					Self:ScanOutsideEnemies()
+					Record = Self:FindAnyEnemy(Root.Position, Range, false)
+				end
+				Self.LooseEnemies = Loose
+				if Record and Record.Root and Record.Root.Parent then
+					return Record.Root.Position + Vector3.new(0, 0.6, 0)
 				end
 			end
 		end
@@ -1827,64 +1830,6 @@ function Suite.ChestTick(Self, Root)
 	Self.ChestBusyUntil = Now + 1.5
 	Self.Status = "Opening " .. tostring(Prompt.Parent and Prompt.Parent.Name or "chest")
 	return true
-end
-
--- Aimbot target picker. Mode: Nearest, Crosshair (closest to screen center), Lowest HP, Boss first.
--- Returns the enemy record and the point to aim at.
-function Suite.PickAimTarget(Self, Origin, Range, Mode, Fov, Wall)
-	local Camera = workspace.CurrentCamera
-	local Root = Self.Root
-	if not Camera or not Root or not Root.Parent then
-		return nil
-	end
-	local Look = Camera.CFrame.LookVector
-	local Loose = Self.LooseEnemies
-	Self.LooseEnemies = true
-	local Now = os.clock()
-	local Best, BestScore, BestPoint
-	local function Consider()
-		for Model, Record in Self.Enemies do
-			if Self:ValidEnemy(Record) and (Self.IgnoreEnemy[Record] or 0) < Now then
-				local Point = Record.Root.Position + Vector3.new(0, 0.6, 0)
-				local Offset = Point - Origin
-				local Distance = Offset.Magnitude
-				if Distance <= Range and Distance > 0.01 then
-					local Angle = math.deg(math.acos(math.clamp(Look:Dot(Offset.Unit), -1, 1)))
-					if Fov >= 360 or Angle <= Fov / 2 then
-						if not Wall or Self:Sight(Root, Record, Point) then
-							local Score
-							if Mode == "Crosshair" then
-								Score = Angle
-							elseif Mode == "Lowest HP" then
-								Score = Record.Humanoid.Health
-							elseif Mode == "Boss first" then
-								local Definition = Self.Native.Enemies.get(Record.Id)
-								local Boss = Definition ~= nil and Self:IsBoss(Definition, Model)
-								Score = (Boss and 0 or 100000) + Distance
-							else
-								Score = Distance
-							end
-							-- Stay on the current target unless a clearly better one shows up (stops flicking between mobs).
-							if Self.AimLocked == Record then
-								Score = Score * 0.75
-							end
-							if not BestScore or Score < BestScore then
-								Best, BestScore, BestPoint = Record, Score, Point
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-	Consider()
-	if not Best then
-		Self:ScanOutsideEnemies()
-		Consider()
-	end
-	Self.LooseEnemies = Loose
-	Self.AimLocked = Best
-	return Best, BestPoint
 end
 
 function Suite.FindAnyEnemy(Self, Position, Radius, MinionsFirst)
@@ -3385,8 +3330,8 @@ end
 
 -- Controls that are not saved in a config (debug tools and the position of the floating button).
 Suite.ConfigSkip = {BossDebug = true, WatchButtons = true, LauncherX = true, LauncherY = true}
-Suite.ConfigFlagKeys = {"Broom", "GroundFight", "RushSpend", "Potion", "Shop", "Union", "AutoAim", "AimLock", "AimWall", "AimHold", "RushEnter"}
-Suite.ConfigNumberKeys = {"FlyHeight", "SpamTime", "CrestCap", "PotionLow", "PotionStop", "AutoAimRange", "AimSmooth", "AimFov", "RaidDepth"}
+Suite.ConfigFlagKeys = {"Broom", "GroundFight", "RushSpend", "Potion", "Shop", "Union", "AutoAim", "RushEnter"}
+Suite.ConfigNumberKeys = {"FlyHeight", "SpamTime", "CrestCap", "PotionLow", "PotionStop", "AutoAimRange", "RaidDepth"}
 
 -- The config that is loaded by itself every time the script is executed.
 local DefaultConfigFile = "CloverAdventure/default_config.txt"
@@ -7454,39 +7399,6 @@ do
 		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
 			Suite.AutoAimRange = Value
 		end)
-		Controls.AimLock = Toggle(Combat, "Aimbot: lock the camera onto the target", Suite.Flags.AimLock, function(Value)
-			Suite:Set("AimLock", Value)
-		end)
-		Controls.AimHold = Toggle(Combat, "Aimbot: only while holding right mouse button (PC)", Suite.Flags.AimHold, function(Value)
-			Suite:Set("AimHold", Value)
-		end)
-		Controls.AimWall = Toggle(Combat, "Aimbot: ignore targets behind walls", Suite.Flags.AimWall, function(Value)
-			Suite:Set("AimWall", Value)
-		end)
-		Controls.AimMode = Dropdown(Combat, "Aimbot target priority", {
-			Placeholder = "Aimbot target priority",
-			Current = Suite.AimMode,
-			CurrentLabel = Suite.AimMode,
-			OnSelect = function(Id)
-				Suite.AimMode = Id
-				Suite.AimLocked = nil
-			end
-		})
-		Controls.AimMode:SetItems({
-			{Id = "Nearest", Label = "Nearest to you"},
-			{Id = "Crosshair", Label = "Closest to crosshair"},
-			{Id = "Lowest HP", Label = "Lowest health"},
-			{Id = "Boss first", Label = "Bosses first, then nearest"}
-		})
-		Controls.AimSmooth = Slider(Combat, "Aimbot smoothness (0 = instant snap)", 0, 95, Suite.AimSmooth, 1, function(Value)
-			Suite.AimSmooth = Value
-		end)
-		Controls.AimFov = Slider(Combat, "Aimbot field of view (degrees, 360 = all around)", 10, 360, Suite.AimFov, 5, function(Value)
-			Suite.AimFov = Value
-		end)
-		Controls.AimLead = Slider(Combat, "Aimbot lead for moving targets (tenths of a second)", 0, 5, math.floor(Suite.AimLead * 10 + 0.5), 1, function(Value)
-			Suite.AimLead = Value / 10
-		end)
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
@@ -8008,57 +7920,6 @@ do
 		Suite:Destroy()
 		error("Clover UI setup failed: " .. tostring(Failure), 0)
 	end
-end
-
--- Aimbot camera lock: turns the camera toward the picked target every frame while "Aim lock" is on.
-do
-	local UserInput = game:GetService("UserInputService")
-	local BindName = "CloverAimLock"
-	local function Step(Delta)
-		if Suite.Dead or not Suite.Flags.AimLock then
-			Suite.AimLocked = Suite.Flags.AutoAim and Suite.AimLocked or nil
-			return
-		end
-		if Suite.Flags.AimHold and UserInput.MouseEnabled and not UserInput:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-			return
-		end
-		if UserInput:GetFocusedTextBox() then
-			return
-		end
-		local Camera = workspace.CurrentCamera
-		local Root = Suite.Root
-		if not Camera or not Root or not Root.Parent then
-			return
-		end
-		local Range = Suite.AutoAimRange
-		if Player:GetAttribute("Dungeon") ~= nil then
-			Range = math.max(Range, 250)
-		end
-		local Record, Point = Suite:PickAimTarget(Camera.CFrame.Position, Range, Suite.AimMode, Suite.AimFov, Suite.Flags.AimWall)
-		if not Record or not Point then
-			return
-		end
-		-- Lead a moving target a little so shots and skills land on it.
-		local Velocity = Record.Root.AssemblyLinearVelocity
-		if Suite.AimLead > 0 and Velocity.Magnitude < 150 then
-			Point += Velocity * Suite.AimLead
-		end
-		local Position = Camera.CFrame.Position
-		if (Point - Position).Magnitude < 0.5 then
-			return
-		end
-		local Smooth = math.clamp(Suite.AimSmooth, 0, 95) / 100
-		local Alpha = Smooth <= 0 and 1 or 1 - math.pow(Smooth, math.clamp(Delta, 0, 0.1) * 60)
-		Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(Position, Point), Alpha)
-	end
-	pcall(function()
-		RunService:BindToRenderStep(BindName, Enum.RenderPriority.Camera.Value + 1, Step)
-	end)
-	table.insert(Suite.Connections, {Disconnect = function()
-		pcall(function()
-			RunService:UnbindFromRenderStep(BindName)
-		end)
-	end})
 end
 
 task.spawn(function()
