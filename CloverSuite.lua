@@ -841,32 +841,37 @@ function Suite.LoadNative(Self)
 	local Combat = Self.Native.Combat
 	Self.OriginalAim = Combat.aim
 	Self.AimAdapter = function(...)
-				if not self.Dead and self.Flags.AutoAim then
-			local Root = self.Root
+		if not Self.Dead and Self.AttackThread == coroutine.running() and Self.AttackAim then
+			return Self.AttackAim
+		end
+		if not Self.Dead and Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
+			return Self.SkillAim
+		end
+		if not Self.Dead and Self.Flags.AutoAim then
+			local Root = Self.Root
 			if Root and Root.Parent then
 				-- Dungeon, raid and Boss Rush enemies are not in the game's normal enemy list, so accept any enemy
 				-- model here, and scan the world for them when none is tracked yet.
-				local Range = self.AutoAimRange
+				local Range = Self.AutoAimRange
 				if Player:GetAttribute("Dungeon") ~= nil then
 					Range = math.max(Range, 250)
 				end
-				local Loose = self.LooseEnemies
-				self.LooseEnemies = true
-				local Record = self:FindAnyEnemy(Root.Position, Range, false)
+				local Loose = Self.LooseEnemies
+				Self.LooseEnemies = true
+				local Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				if not Record then
-					self:ScanOutsideEnemies()
-					Record = self:FindAnyEnemy(Root.Position, Range, false)
+					Self:ScanOutsideEnemies()
+					Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				end
-				self.LooseEnemies = Loose
+				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
 				end
-				local PlayerAim = FindNearestPlayerAim(self, Root.Position, Range)
+				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
 				if PlayerAim then
 					return PlayerAim
 				end
 			end
-		end
 		end
 		return Self.OriginalAim(...)
 	end
