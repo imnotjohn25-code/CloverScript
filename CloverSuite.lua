@@ -759,6 +759,24 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
+local function FindNearestPlayerAim(Self, RootPosition, Radius)
+	local BestPos, BestDist
+	for _, OtherPlayer in Players:GetPlayers() do
+		if OtherPlayer ~= Player then
+			local Character = OtherPlayer.Character
+			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
+				local Distance = (Root.Position - RootPosition).Magnitude
+				if Distance <= Radius and (not BestDist or Distance < BestDist) then
+					BestDist = Distance
+					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
+				end
+			end
+		end
+	end
+	return BestPos
+end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -823,33 +841,32 @@ function Suite.LoadNative(Self)
 	local Combat = Self.Native.Combat
 	Self.OriginalAim = Combat.aim
 	Self.AimAdapter = function(...)
-		if not Self.Dead and Self.AttackThread == coroutine.running() and Self.AttackAim then
-			return Self.AttackAim
-		end
-		if not Self.Dead and Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
-			return Self.SkillAim
-		end
-		if not Self.Dead and Self.Flags.AutoAim then
-			local Root = Self.Root
+				if not self.Dead and self.Flags.AutoAim then
+			local Root = self.Root
 			if Root and Root.Parent then
 				-- Dungeon, raid and Boss Rush enemies are not in the game's normal enemy list, so accept any enemy
 				-- model here, and scan the world for them when none is tracked yet.
-				local Range = Self.AutoAimRange
+				local Range = self.AutoAimRange
 				if Player:GetAttribute("Dungeon") ~= nil then
 					Range = math.max(Range, 250)
 				end
-				local Loose = Self.LooseEnemies
-				Self.LooseEnemies = true
-				local Record = Self:FindAnyEnemy(Root.Position, Range, false)
+				local Loose = self.LooseEnemies
+				self.LooseEnemies = true
+				local Record = self:FindAnyEnemy(Root.Position, Range, false)
 				if not Record then
-					Self:ScanOutsideEnemies()
-					Record = Self:FindAnyEnemy(Root.Position, Range, false)
+					self:ScanOutsideEnemies()
+					Record = self:FindAnyEnemy(Root.Position, Range, false)
 				end
-				Self.LooseEnemies = Loose
+				self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
 				end
+				local PlayerAim = FindNearestPlayerAim(self, Root.Position, Range)
+				if PlayerAim then
+					return PlayerAim
+				end
 			end
+		end
 		end
 		return Self.OriginalAim(...)
 	end
