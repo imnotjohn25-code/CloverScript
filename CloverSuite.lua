@@ -846,28 +846,8 @@ function Suite.LoadNative(Self)
 					Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				end
 				Self.LooseEnemies = Loose
-				local BestPos
-				local BestDist = Range
 				if Record and Record.Root and Record.Root.Parent then
-					BestPos = Record.Root.Position + Vector3.new(0, 0.6, 0)
-					BestDist = (Record.Root.Position - Root.Position).Magnitude
-				end
-				for Index, Other in Players:GetPlayers() do
-					if Other ~= Player then
-						local Char = Other.Character
-						local OtherRoot = Char and Char:FindFirstChild("HumanoidRootPart")
-						local OtherHum = Char and Char:FindFirstChildOfClass("Humanoid")
-						if OtherRoot and OtherHum and OtherHum.Health > 0 and not Char:FindFirstChildOfClass("ForceField") then
-							local Dist = (OtherRoot.Position - Root.Position).Magnitude
-							if Dist <= BestDist then
-								BestDist = Dist
-								BestPos = OtherRoot.Position + Vector3.new(0, 0.6, 0)
-							end
-						end
-					end
-				end
-				if BestPos then
-					return BestPos
+					return Record.Root.Position + Vector3.new(0, 0.6, 0)
 				end
 			end
 		end
@@ -6047,10 +6027,1918 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 		return nil
 	end
 	Self.DgIdleSince = Self.DgIdleSince or Now
-	Self.Status = "Auto Dungeon: waiting for objectives"
-	if Now - Self.DgIdleSince > 25 and Now - (Self.DgNotified or 0) > 120 then
-		Self.DgNotified = Now
-		Self:Notify("Auto Dungeon", "Nothing found on this storey. Press Scan surroundings on the Home tab and paste the report here.", 10, "warn")
-	end
+	Self.Status = "Auto Dungeon: waiting for the boss"
 	return nil
 end
+
+-- Auto Devil Union ---------------------------------------------------------------
+-- The game: choose the Devil slot (the hotbar face), then use Z/X/C/V, each one is a union. A transformation sets the
+-- player attribute DevilForm until it ends. When it has ended and the cooldown is over, transform again.
+local UnionKeys = {"Z", "X", "C", "V"}
+
+local function UnionKeyData(Name)
+	for Index, Skill in SkillKeys do
+		if Skill.Name == Name then
+			return Skill
+		end
+	end
+end
+
+function Suite.UnionPress(Self, Key)
+	local Mode = Self:InputMode()
+	if Mode ~= "Keyboard" then
+		local Gui = Player:FindFirstChildOfClass("PlayerGui")
+		local Holder = Gui and Gui:FindFirstChild("TouchControls")
+		local Button = Holder and Holder:FindFirstChild("Move" .. Key)
+		if Button and Button:IsA("GuiButton") and EffectivelyVisible(Button) then
+			local Label = ButtonLabel(Button)
+			if Label == "" or Label == "—" or Label == "-" then
+				return false, "empty slot"
+			end
+			if not FireButton(Button) then
+				local X, Y = RawCenter(Button)
+				TapRaw(X, Y)
+			end
+			return true, Label
+		end
+	end
+	local Skill = UnionKeyData(Key)
+	if not Skill then
+		return false, "no key"
+	end
+	task.spawn(SendKey, true, Skill)
+	task.delay(0.05, SendKey, false, Skill)
+	return true, Key
+end
+
+function Suite.UnionStep(Self, Root, Humanoid)
+	if not Self.Flags.Union or Self.UnionRunning or Self.Dead then
+		return
+	end
+	if Player:GetAttribute("DevilForm") ~= nil then
+		Self.UnionWasActive = true
+		return
+	end
+	if not Root or not Humanoid or Humanoid.Health <= 0 or not Self.Native.State.profile then
+		return
+	end
+	if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() ~= nil or Player:GetAttribute("InCreation") ~= false or Player:GetAttribute("Warping") == true or Player.Character:GetAttribute("Possessed") == true or Player:GetAttribute("Travelling") ~= nil then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.UnionNext or 0) or Self.Native.Combat.busy() or Now < (Self.SettleUntil or 0) then
+		return
+	end
+	if Self.UnionWasActive then
+		Self.UnionWasActive = false
+		Self:DebugLog("union: the transformation ended")
+	end
+	-- The game keeps a ready time in UnionReadyAt. Use it only when it looks like a real time just ahead of now.
+	local Ready = Player:GetAttribute("UnionReadyAt")
+	if type(Ready) == "number" then
+		local Remaining = Ready - workspace:GetServerTimeNow()
+		if Remaining > 0.5 and Remaining < 1500 and Now >= (Self.UnionForceAt or 0) then
+			Self.UnionNext = Now + math.min(Remaining + 0.5, 30)
+			Self.UnionForceAt = Now + 90
+			Self.UnionCooldown = Remaining
+			return
+		end
+	end
+	Self.UnionForceAt = nil
+	Self.UnionCooldown = nil
+	Self.UnionRunning = true
+	task.spawn(function()
+		local Success = false
+		local Previous = Self.Native.State.slot
+		local Ok, Why = pcall(function()
+			Self:DebugLog("union: trying to transform, UnionReadyAt=" .. tostring(Player:GetAttribute("UnionReadyAt")))
+			local Start = Self.UnionIndex or 1
+			for Step = 0, #UnionKeys - 1 do
+				if Self.Dead or not Self.Flags.Union then
+					return
+				end
+				local Key = UnionKeys[(Start - 1 + Step) % #UnionKeys + 1]
+				Self.Native.Combat.selectSlot("Devil")
+				local Until = os.clock() + 1.5
+				while os.clock() < Until and Self.Native.State.slot ~= "Devil" do
+					task.wait(0.1)
+				end
+				if Self.Native.State.slot ~= "Devil" then
+					Self:DebugLog("union: could not select the Devil slot")
+					return
+				end
+				task.wait(0.4)
+				local Pressed, Label = Self:UnionPress(Key)
+				Self:DebugLog("union: pressed " .. Key .. " (" .. tostring(Label) .. ") ok=" .. tostring(Pressed))
+				if Pressed then
+					Until = os.clock() + 1.6
+					while os.clock() < Until and Player:GetAttribute("DevilForm") == nil do
+						task.wait(0.1)
+					end
+					if Player:GetAttribute("DevilForm") ~= nil then
+						Success = true
+						Self.UnionIndex = (Start - 1 + Step + 1) % #UnionKeys + 1
+						Self.UnionCount = (Self.UnionCount or 0) + 1
+						Self:DebugLog("union: transformed into " .. tostring(Player:GetAttribute("DevilForm")) .. " until " .. tostring(Player:GetAttribute("DevilUntil")))
+						Self:Notify("Devil Union", "Transformed into " .. tostring(Player:GetAttribute("DevilForm")) .. " (#" .. Self.UnionCount .. ")", 4, "success")
+						return
+					end
+				end
+				task.wait(0.3)
+			end
+		end)
+		if not Ok then
+			Self:DebugLog("union: error " .. tostring(Why))
+		end
+		if not Success then
+			Self.UnionNext = os.clock() + 15
+			if Previous and Previous ~= "Devil" and Self.Native.State.slot == "Devil" then
+				pcall(Self.Native.Combat.selectSlot, Previous)
+			end
+		end
+		Self.NextEquip = os.clock() + 0.5
+		Self.UnionRunning = false
+	end)
+end
+
+function Suite.Tick(Self)
+	if Self.Dead then
+		return
+	end
+	Self:LoadNative()
+	if not Self.NativeReady then
+		Self.Status = Self.NativeStatus
+		return
+	end
+	Self:TrackWorld()
+	Self:HookRaid()
+	Self:HookRush()
+	Self:HookDungeon()
+	if Self.ForceScan or os.clock() >= (Self.NextScan or 0) then
+		Self.ForceScan = false
+		Self.NextScan = os.clock() + 2
+		local Ok, Result = pcall(Self.RefreshTargets, Self)
+		if not Ok then
+			Self.TargetsStatus = "List error: " .. string.sub(tostring(Result), 1, 100)
+		end
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if Self.Character ~= Character then
+		Self:CancelWork()
+		Self.Character = Character
+		Self.SettleUntil = os.clock() + 3
+	end
+	Self.Root = Root
+	Self.Humanoid = Humanoid
+	local Profile = Self.Native.State.profile
+	Self:UnionStep(Root, Humanoid)
+	Self:RushWindowStep()
+	Self:ShopStep()
+	Self:PotionStep()
+	if Self.UnionRunning then
+		Self.Status = "Devil Union: transforming"
+		return
+	end
+	if not Self.Flags.Farm and not Self.Flags.Aura and not Self.Flags.Chests then
+		Self.Status = "Automation off"
+		Self.CombatStatus = "Aura off"
+		return
+	end
+	if not Root or not Humanoid or Humanoid.Health <= 0 or not Profile then
+		Self:StopMotion(true)
+		Self.Status = "Waiting for the character and native profile"
+		return
+	end
+	local Pending = Self.PendingQuest
+	local Warping = Player:GetAttribute("Warping") == true
+	if Warping then
+		Self.WarpSeenAt = os.clock()
+	end
+	if Self.WasWarping and not Warping then
+		Self.SettleUntil = os.clock() + 2.5
+	end
+	Self.WasWarping = Warping
+	local RaidBusy = Self.Flags.Farm and ((Self.Mode == "Raid" and (Self.RaidStarting ~= nil or Self.RaidLobby ~= nil)) or (Self.Mode == "BossRush" and Self.Flags.RushEnter) or Self.Mode == "Dungeon" or Self.Mode == "Abyss")
+	local Reason
+	if GuiService.MenuIsOpen then
+		Reason = "Roblox menu is open"
+	elseif UserInputService:GetFocusedTextBox() ~= nil then
+		Reason = "a text box is focused (tap outside it)"
+	elseif Player:GetAttribute("InCreation") ~= false then
+		Reason = "character creation"
+	elseif Player:GetAttribute("Warping") == true then
+		Reason = "warping"
+	elseif Character:GetAttribute("Possessed") == true then
+		Reason = "possessed"
+	elseif not RaidBusy and Self.Native.Kit.isHolding() then
+		Reason = "holding a prompt"
+	elseif not RaidBusy and Self.Native.HubRules.blocked() then
+		Reason = "hub rules blocked (menu/dialog open)"
+	end
+	Self.Paused = Reason ~= nil
+	Self.PauseReason = Reason
+	if not (Pending and Pending.Authorized) and not ((Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon" or Self.Mode == "Abyss") and Self.Flags.Farm) then
+		for Index, Dialog in CollectionService:GetTagged("NpcDialogue") do
+			if Dialog:IsA("GuiObject") and Dialog.Visible and Dialog:IsDescendantOf(Player:FindFirstChildOfClass("PlayerGui")) then
+				Self.Paused = true
+				break
+			end
+		end
+	end
+	if Self.Paused then
+		Self:StopFollowing()
+		Self.Status = "Paused: " .. tostring(Self.PauseReason or "dialog open")
+		if Self.LastPauseLog ~= Self.PauseReason then
+			Self.LastPauseLog = Self.PauseReason
+			Self:DebugLog("paused: " .. tostring(Self.PauseReason or "dialog open"))
+		end
+		return
+	end
+	if Root.Anchored then
+		Self:StopFollowing()
+		Self.Status = "Waiting for native streaming or movement control"
+		return
+	end
+	if Self.Native.Flight.active() then
+		if Self.Flags.Farm then
+			if not (Self.Flags.Broom and Self.Motion and Self.Motion.Gliding) then
+				Self.Native.Combat.land()
+			end
+		else
+			Self:StopFollowing()
+			Self.Status = "Automatic actions pause during your manual flight"
+			return
+		end
+	end
+	-- Arrived: put the broom away and land before fighting, so bosses are not fought in mid air.
+	if Self.Flags.Farm and Self.Flags.Broom and not (Self.Motion and Self.Motion.Gliding) then
+		local OnBroom = Player:GetAttribute("Slot") == "Broom"
+		local Flying = Player:GetAttribute("Flying") == true
+		if OnBroom or Flying then
+			local Now = os.clock()
+			Self.LandSince = Self.LandSince or Now
+			if Now - Self.LandSince < 4 then
+				if Now >= (Self.NextBroomOff or 0) then
+					Self.NextBroomOff = Now + 0.5
+					if OnBroom then
+						-- Take back the weapon we held before the broom.
+						local Want = Self.PrevSlot
+						if not Want or not Self:SlotAvailable(Profile, Want) then
+							Want = Self.SmartChoice
+						end
+						if not Want or not Self:SlotAvailable(Profile, Want) then
+							Want = Self.Slot
+						end
+						if Want == "Auto" or not Self:SlotAvailable(Profile, Want) then
+							Want = (Profile.equipped and Profile.equipped.sword) and "Sword" or "Melee"
+						end
+						pcall(Self.Native.Combat.selectSlot, Want)
+					end
+					pcall(Self.Native.Combat.land)
+					Self:DebugLog("broom: putting it away and landing")
+				end
+				Self.Status = "Landing before the fight"
+				return
+			end
+		else
+			if Self.LandSince then
+				Self.AttackAfter = os.clock() + 1 -- one second after landing before attacking
+				local Down = Self:Ground(Root.Position)
+				local Movers = {}
+				for Index, Part in Self.Character:GetDescendants() do
+					if Part:IsA("BodyMover") or Part:IsA("LinearVelocity") or Part:IsA("AlignOrientation") or Part:IsA("VectorForce") then
+						table.insert(Movers, Part.ClassName .. ":" .. Part.Name)
+					end
+				end
+				Self:DebugLog(string.format("landed: slot %s, flying %s, state %s, ground gap %s, boss gap %s, movers %s", tostring(Player:GetAttribute("Slot")), tostring(Player:GetAttribute("Flying")), tostring(Humanoid:GetState()), Down and string.format("%.1f", Root.Position.Y - Down.Y) or "none", Self.Motion and Self.Motion.Target and string.format("%.1f", Root.Position.Y - Self.Motion.Target.Root.Position.Y) or "none", table.concat(Movers, ",")))
+			end
+			Self.LandSince = nil
+			if os.clock() < (Self.AttackAfter or 0) then
+				Self.Status = "Landed, getting ready to attack"
+				return
+			end
+		end
+	end
+	if not Self.Motion and (Humanoid.PlatformStand or Humanoid.Sit) then
+		Self.Status = "Waiting for native movement control"
+		return
+	end
+	if Self.Flags.Chests and not Self.Flags.Farm and not Self.Flags.Aura then
+		if not Self:ChestTick(Root) then
+			Self.Status = "Auto chests: no chest found within " .. Self.ChestRange .. " studs"
+		end
+		return
+	end
+	if not Self:EnsureWeapon(Profile) then
+		Self:StopFollowing()
+		return
+	end
+	if not Self.Flags.Farm and not Self.Flags.Skills and os.clock() < Self.NextAttack then
+		return
+	end
+	local AttackProfile = Self:AttackProfile()
+	if not AttackProfile then
+		Self.Status = "Waiting for an equipped weapon profile"
+		return
+	end
+	local Target
+	Self.Debug = nil
+	Self.LooseEnemies = Self.Flags.Farm and (Self.Mode == "Raid" or Self.Mode == "BossRush" or Self.Mode == "Dungeon" or Self.Mode == "Abyss")
+	if Self.Flags.Farm then
+		if Self.Mode == "Mobs" then
+			Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedMobs, "mobs")
+		elseif Self.Mode == "Bosses" then
+			if next(Self.SelectedBosses) == nil then
+				Target = Self:BossTick(Profile, AttackProfile)
+			else
+				Target = Self:SelectedTick(Profile, AttackProfile, Self.SelectedBosses, "bosses")
+			end
+		elseif Self.Mode == "BossRush" then
+			Target = Self:BossRushTick(Profile, AttackProfile)
+		elseif Self.Mode == "Raid" then
+			Target = Self:RaidTick(Profile, AttackProfile)
+		elseif Self.Mode == "Dungeon" then
+			Target = Self:DungeonTick(Profile, AttackProfile)
+		elseif Self.Mode == "Abyss" then
+			Target = Self:AbyssTick(Profile, AttackProfile)
+		else
+			Target = Self:FarmTick(Profile, AttackProfile)
+		end
+	else
+		Self.Status = "Standalone aura active"
+	end
+	if not Target and Self.Flags.Aura and not Self.Flags.Farm and not Self.PendingQuest then
+		Target = Self:FindEnemy(Root, AttackProfile, nil)
+	end
+	Self:DebugTick(Target)
+	if Target then
+		if os.clock() < Self.SettleUntil then
+			Self.CombatStatus = "Settling after teleport"
+			return
+		end
+		Self:BossWatch(Target)
+		if not Self:UseSkills(Target, Root, AttackProfile) then
+			Self:Attack(Target, Root, AttackProfile)
+		end
+	else
+		Self.Watch = nil
+		Self.DepthOverride = nil
+		Self.CombatStatus = "Waiting for a visible enemy in native reach"
+	end
+end
+
+do
+	local TweenService = game:GetService("TweenService")
+	local Theme = {
+		Window = Color3.fromRGB(9, 9, 9),
+		Bar = Color3.fromRGB(13, 13, 13),
+		Row = Color3.fromRGB(18, 18, 18),
+		Pill = Color3.fromRGB(32, 32, 34),
+		Off = Color3.fromRGB(72, 72, 78),
+		Accent = Color3.fromRGB(88, 116, 255),
+		Text = Color3.fromRGB(240, 240, 240),
+		Muted = Color3.fromRGB(150, 150, 156),
+		Danger = Color3.fromRGB(190, 55, 55),
+		Good = Color3.fromRGB(70, 190, 110),
+		Warn = Color3.fromRGB(230, 170, 60)
+	}
+	local function New(Class, Props, Parent)
+		local Object = Instance.new(Class)
+		for Key, Value in Props do
+			Object[Key] = Value
+		end
+		Object.Parent = Parent
+		return Object
+	end
+	local function Round(Object, Radius)
+		New("UICorner", {CornerRadius = UDim.new(0, Radius)}, Object)
+	end
+	local function Hook(Signal, Callback)
+		table.insert(Suite.Connections, Signal:Connect(Callback))
+	end
+	local function IsPress(Input)
+		return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+	end
+	local function IsMove(Input)
+		return Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch
+	end
+
+	local Ready, Failure = pcall(function()
+		local Gui = New("ScreenGui", {
+			Name = "CloverSuite",
+			ResetOnSpawn = false,
+			DisplayOrder = 1000,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		})
+		pcall(function()
+			Gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+		end)
+		local Hidden = type(gethui) == "function" and gethui() or nil
+		local Placed = pcall(function()
+			Gui.Parent = Hidden or game:GetService("CoreGui")
+		end)
+		if not Placed or not Gui.Parent then
+			Gui.Parent = Player:FindFirstChildOfClass("PlayerGui")
+		end
+		Suite.Gui = Gui
+		local Controls = Suite.Controls
+
+		-- Toast notifications
+		local Toasts = New("Frame", {
+			Name = "Toasts",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 0, 8),
+			Size = UDim2.fromOffset(320, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1
+		}, Gui)
+		New("UIListLayout", {Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, Toasts)
+		function Suite.Notify(Self, Title, Text, Duration, Level)
+			if Self.Dead or not Toasts.Parent then
+				return
+			end
+			WithIdentity(function()
+			local Existing = Toasts:GetChildren()
+			while #Existing > 5 do
+				local Oldest = table.remove(Existing, 1)
+				if Oldest:IsA("Frame") then
+					Oldest:Destroy()
+				end
+			end
+			local Colors = {warn = Theme.Warn, error = Theme.Danger, success = Theme.Good}
+			local Toast = New("Frame", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundColor3 = Theme.Bar,
+				BorderSizePixel = 0
+			}, Toasts)
+			Round(Toast, 8)
+			New("UIStroke", {Color = Colors[Level] or Theme.Accent, Thickness = 1}, Toast)
+			New("UIPadding", {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, Toast)
+			New("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				RichText = true,
+				Text = "<b>" .. tostring(Title) .. "</b>\n" .. tostring(Text),
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Toast)
+			task.delay(Duration or 4, function()
+				if Toast.Parent then
+					Toast:Destroy()
+				end
+			end)
+			end)
+		end
+
+		-- Window
+		local Window = New("Frame", {
+			Name = "Window",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(560, 340),
+			BackgroundColor3 = Theme.Window,
+			BorderSizePixel = 0,
+			Active = true,
+			ClipsDescendants = true
+		}, Gui)
+		Round(Window, 12)
+		New("UIStroke", {Color = Color3.fromRGB(45, 45, 50), Thickness = 1}, Window)
+		Suite.Window = Window
+
+		local function Fit()
+			local View = Gui.AbsoluteSize
+			if View.X < 50 or View.Y < 50 then
+				View = Vector2.new(900, 500)
+			end
+			Window.Size = UDim2.fromOffset(math.clamp(View.X - 24, 300, 560), math.clamp(View.Y - 24, 220, 340))
+		end
+		Fit()
+		Hook(Gui:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+
+		local function SetVisible(Value)
+			Window.Visible = Value
+			Suite.WindowVisible = Value
+		end
+		Suite.SetWindowVisible = SetVisible
+
+		local Bar = New("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Theme.Bar, BorderSizePixel = 0}, Window)
+		New("TextLabel", {
+			Position = UDim2.fromOffset(16, 6),
+			Size = UDim2.new(1, -110, 0, 24),
+			BackgroundTransparency = 1,
+			Text = "Silent Hub | Clover Adventure",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 17,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd
+		}, Bar)
+		New("TextLabel", {
+			Position = UDim2.fromOffset(16, 30),
+			Size = UDim2.new(1, -110, 0, 16),
+			BackgroundTransparency = 1,
+			Text = "v" .. Suite.Version,
+			TextColor3 = Theme.Muted,
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left
+		}, Bar)
+		local Minimize = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -52, 0.5, 0),
+			Size = UDim2.fromOffset(34, 30),
+			BackgroundColor3 = Theme.Pill,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "-",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 18
+		}, Bar)
+		Round(Minimize, 8)
+		local Close = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(34, 30),
+			BackgroundColor3 = Theme.Pill,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "X",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 14
+		}, Bar)
+		Round(Close, 8)
+		Hook(Minimize.Activated, function()
+			SetVisible(false)
+		end)
+		local CloseArmed = false
+		Hook(Close.Activated, function()
+			if CloseArmed then
+				Suite:Destroy()
+				return
+			end
+			CloseArmed = true
+			Close.Text = "?"
+			Close.BackgroundColor3 = Theme.Danger
+			task.delay(2, function()
+				CloseArmed = false
+				if Close.Parent then
+					Close.Text = "X"
+					Close.BackgroundColor3 = Theme.Pill
+				end
+			end)
+		end)
+
+		-- Dragging by the title bar
+		local Dragging, DragStart, StartPosition
+		Hook(Bar.InputBegan, function(Input)
+			if IsPress(Input) then
+				Dragging = true
+				DragStart = Input.Position
+				StartPosition = Window.Position
+			end
+		end)
+		Hook(UserInputService.InputChanged, function(Input)
+			if Dragging and IsMove(Input) then
+				local Delta = Input.Position - DragStart
+				Window.Position = UDim2.new(StartPosition.X.Scale, StartPosition.X.Offset + Delta.X, StartPosition.Y.Scale, StartPosition.Y.Offset + Delta.Y)
+			end
+		end)
+		Hook(UserInputService.InputEnded, function(Input)
+			if IsPress(Input) then
+				Dragging = false
+			end
+		end)
+
+		-- Sidebar and content
+		local Sidebar = New("ScrollingFrame", {
+			Position = UDim2.fromOffset(10, 60),
+			Size = UDim2.new(0, 132, 1, -70),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 2,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y
+		}, Window)
+		New("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, Sidebar)
+		local Content = New("Frame", {
+			Position = UDim2.fromOffset(150, 60),
+			Size = UDim2.new(1, -160, 1, -70),
+			BackgroundTransparency = 1
+		}, Window)
+
+		local Tabs = {}
+		local Select
+		local function AddTab(Name)
+			local Page = New("ScrollingFrame", {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ScrollBarThickness = 3,
+				CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				Visible = false
+			}, Content)
+			New("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, Page)
+			New("UIPadding", {PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)}, Page)
+			local Button = New("TextButton", {
+				Size = UDim2.new(1, -4, 0, 38),
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = Name,
+				TextColor3 = Theme.Muted,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				LayoutOrder = #Tabs + 1
+			}, Sidebar)
+			Round(Button, 8)
+			local Mark = New("Frame", {
+				Size = UDim2.fromOffset(3, 18),
+				Position = UDim2.new(0, 5, 0.5, -9),
+				BackgroundColor3 = Theme.Text,
+				BorderSizePixel = 0,
+				Visible = false
+			}, Button)
+			Round(Mark, 2)
+			local Tab = {Name = Name, Page = Page, Button = Button, Mark = Mark, Order = 0}
+			table.insert(Tabs, Tab)
+			Hook(Button.Activated, function()
+				Select(Tab)
+			end)
+			return Tab
+		end
+		Select = function(Chosen)
+			for Index, Tab in Tabs do
+				local On = Tab == Chosen
+				Tab.Page.Visible = On
+				Tab.Mark.Visible = On
+				Tab.Button.TextColor3 = On and Theme.Text or Theme.Muted
+			end
+		end
+
+		-- Row builders
+		local function Row(Tab, Height)
+			Tab.Order += 1
+			local Frame = New("Frame", {
+				Size = UDim2.new(1, 0, 0, Height or 46),
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				LayoutOrder = Tab.Order
+			}, Tab.Page)
+			Round(Frame, 10)
+			return Frame
+		end
+		local function RowLabel(Frame, Text, Width)
+			return New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 0),
+				Size = UDim2.new(Width or 0.6, -14, 1, 0),
+				Text = Text,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+		end
+		local function Note(Tab, Text, Height)
+			local Frame = Row(Tab, Height or 50)
+			New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 0),
+				Size = UDim2.new(1, -28, 1, 0),
+				Text = Text,
+				TextColor3 = Theme.Muted,
+				Font = Enum.Font.Gotham,
+				TextSize = 12,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+		end
+		local function Toggle(Tab, Name, Default, Callback)
+			local Frame = Row(Tab, 48)
+			RowLabel(Frame, Name)
+			local Track = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -14, 0.5, 0),
+				Size = UDim2.fromOffset(48, 26),
+				BackgroundColor3 = Theme.Off,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = ""
+			}, Frame)
+			Round(Track, 13)
+			local Knob = New("Frame", {
+				Size = UDim2.fromOffset(20, 20),
+				Position = UDim2.fromOffset(3, 3),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0
+			}, Track)
+			Round(Knob, 10)
+			local Control = {Value = Default == true}
+			local function Paint(Animate)
+				local Color = Control.Value and Theme.Accent or Theme.Off
+				local Position = Control.Value and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3)
+				if Animate then
+					TweenService:Create(Track, TweenInfo.new(0.12), {BackgroundColor3 = Color}):Play()
+					TweenService:Create(Knob, TweenInfo.new(0.12), {Position = Position}):Play()
+				else
+					Track.BackgroundColor3 = Color
+					Knob.Position = Position
+				end
+			end
+			Paint(false)
+			function Control.Get(Self)
+				return Self.Value
+			end
+			function Control.Set(Self, Value, Silent)
+				Value = Value == true
+				if Self.Value == Value then
+					return
+				end
+				Self.Value = Value
+				Paint(true)
+				if not Silent and Callback then
+					Callback(Value)
+				end
+			end
+			Hook(Track.Activated, function()
+				Control:Set(not Control.Value)
+			end)
+			return Control
+		end
+		local function Button(Tab, Name, Callback, Text)
+			local Frame = Row(Tab, 48)
+			RowLabel(Frame, Name)
+			local Click = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -12, 0.5, 0),
+				Size = UDim2.fromOffset(78, 30),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = Text or "Run",
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 13
+			}, Frame)
+			Round(Click, 8)
+			Hook(Click.Activated, Callback)
+			return Click
+		end
+		local function Slider(Tab, Name, Min, Max, Default, Step, Callback)
+			local Frame = Row(Tab, 62)
+			local Label = New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(14, 6),
+				Size = UDim2.new(1, -28, 0, 22),
+				Text = Name,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 14,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+			local Track = New("Frame", {
+				Position = UDim2.new(0, 14, 0, 40),
+				Size = UDim2.new(1, -28, 0, 6),
+				BackgroundColor3 = Theme.Off,
+				BorderSizePixel = 0
+			}, Frame)
+			Round(Track, 3)
+			local Fill = New("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0}, Track)
+			Round(Fill, 3)
+			local Hit = New("TextButton", {
+				Position = UDim2.new(0, 14, 0, 26),
+				Size = UDim2.new(1, -28, 0, 34),
+				BackgroundTransparency = 1,
+				Text = ""
+			}, Frame)
+			local Control = {Value = Default}
+			local function Apply(Value, Silent)
+				Value = math.clamp(math.floor(Value / Step + 0.5) * Step, Min, Max)
+				Value = math.floor(Value * 100 + 0.5) / 100
+				Control.Value = Value
+				Fill.Size = UDim2.fromScale((Value - Min) / (Max - Min), 1)
+				Label.Text = Name .. ": " .. tostring(Value)
+				if not Silent and Callback then
+					Callback(Value)
+				end
+			end
+			function Control.Get(Self)
+				return Self.Value
+			end
+			function Control.Set(Self, Value, Silent)
+				Apply(Value, Silent)
+			end
+			Apply(Default, true)
+			local Sliding = false
+			local function FromInput(Input)
+				local Width = math.max(1, Track.AbsoluteSize.X)
+				Apply(Min + (Max - Min) * math.clamp((Input.Position.X - Track.AbsolutePosition.X) / Width, 0, 1))
+			end
+			Hook(Hit.InputBegan, function(Input)
+				if IsPress(Input) then
+					Sliding = true
+					FromInput(Input)
+				end
+			end)
+			Hook(UserInputService.InputChanged, function(Input)
+				if Sliding and IsMove(Input) then
+					FromInput(Input)
+				end
+			end)
+			Hook(UserInputService.InputEnded, function(Input)
+				if IsPress(Input) then
+					Sliding = false
+				end
+			end)
+			return Control
+		end
+
+		local function TextInput(Tab, Name, Placeholder)
+			local Frame = Row(Tab, 52)
+			RowLabel(Frame, Name, 0.4)
+			local Box = New("TextBox", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -10, 0.5, 0),
+				Size = UDim2.new(0.6, -14, 0, 34),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				Text = "",
+				PlaceholderText = Placeholder or "",
+				PlaceholderColor3 = Theme.Muted,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				ClearTextOnFocus = false,
+				TextXAlignment = Enum.TextXAlignment.Left
+			}, Frame)
+			Round(Box, 8)
+			New("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, Box)
+			local Control = {}
+			function Control.Get(Self)
+				return Box.Text
+			end
+			function Control.Set(Self, Value)
+				Box.Text = tostring(Value or "")
+			end
+			return Control
+		end
+
+		-- Dropdown (single or multi select)
+		local function Dropdown(Tab, Name, Config)
+			Tab.Order += 1
+			local Holder = New("Frame", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundColor3 = Theme.Row,
+				BorderSizePixel = 0,
+				LayoutOrder = Tab.Order
+			}, Tab.Page)
+			Round(Holder, 10)
+			New("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 4)}, Holder)
+			local Pad = New("UIPadding", {PaddingBottom = UDim.new(0, 0)}, Holder)
+			local Head = New("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, LayoutOrder = 1}, Holder)
+			RowLabel(Head, Name, 0.42)
+			local Pill = New("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -10, 0.5, 0),
+				Size = UDim2.new(0.58, -14, 0, 34),
+				BackgroundColor3 = Theme.Pill,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = ""
+			}, Head)
+			Round(Pill, 8)
+			local PillText = New("TextLabel", {
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(1, -36, 1, 0),
+				Text = Config.Placeholder or Name,
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd
+			}, Pill)
+			local Sign = New("TextLabel", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -8, 0.5, 0),
+				Size = UDim2.fromOffset(18, 18),
+				BackgroundTransparency = 1,
+				Text = "+",
+				TextColor3 = Theme.Text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 16
+			}, Pill)
+			local List = New("ScrollingFrame", {
+				Size = UDim2.new(1, -16, 0, 0),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ScrollBarThickness = 3,
+				CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				Visible = false,
+				LayoutOrder = 2
+			}, Holder)
+			New("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, List)
+
+			local Control = {Items = {}}
+			local Entries = {}
+			local function Summary()
+				if Config.Multi then
+					local Names, Count = {}, 0
+					for Index, Item in Control.Items do
+						if Config.Set[Item.Id] then
+							Count += 1
+							if Count <= 2 then
+								table.insert(Names, Item.Label)
+							end
+						end
+					end
+					if Count == 0 then
+						return Config.Placeholder or Name
+					end
+					if Count <= 2 then
+						return table.concat(Names, ", ")
+					end
+					return Count .. " selected"
+				end
+				return Control.CurrentLabel or Config.Placeholder or Name
+			end
+			local function Refresh()
+				for Id, Entry in Entries do
+					local On
+					if Config.Multi then
+						On = Config.Set[Id] == true
+					else
+						On = Control.Current == Id
+					end
+					Entry.Box.BackgroundColor3 = On and Theme.Accent or Theme.Off
+				end
+				PillText.Text = Summary()
+			end
+			local Open = false
+			local function SetOpen(Value)
+				Open = Value
+				List.Visible = Value
+				Sign.Text = Value and "-" or "+"
+				Pad.PaddingBottom = UDim.new(0, Value and 8 or 0)
+			end
+			local function Rebuild()
+				for Index, Child in List:GetChildren() do
+					if not Child:IsA("UIListLayout") then
+						Child:Destroy()
+					end
+				end
+				table.clear(Entries)
+				local Order = 0
+				local Height = 4
+				if #Control.Items == 0 then
+					Order += 1
+					New("TextLabel", {
+						Size = UDim2.new(1, -6, 0, 30),
+						BackgroundTransparency = 1,
+						Text = Config.EmptyText and Config.EmptyText() or "Nothing to show yet. Waiting for the game to load.",
+						TextColor3 = Theme.Muted,
+						Font = Enum.Font.Gotham,
+						TextSize = 12,
+						TextWrapped = true,
+						LayoutOrder = Order
+					}, List)
+					Height += 34
+				end
+				if Config.Multi and #Control.Items > 0 then
+					Order += 1
+					local Tools = New("Frame", {Size = UDim2.new(1, -6, 0, 30), BackgroundTransparency = 1, LayoutOrder = Order}, List)
+					local All = New("TextButton", {
+						Size = UDim2.new(0.5, -3, 1, 0),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = "Select all",
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.GothamMedium,
+						TextSize = 12
+					}, Tools)
+					Round(All, 6)
+					local None = New("TextButton", {
+						Position = UDim2.new(0.5, 3, 0, 0),
+						Size = UDim2.new(0.5, -3, 1, 0),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = "Clear",
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.GothamMedium,
+						TextSize = 12
+					}, Tools)
+					Round(None, 6)
+					All.Activated:Connect(function()
+						for Index, Item in Control.Items do
+							Config.Set[Item.Id] = true
+							if Config.OnChange then
+								Config.OnChange(Item.Id, true)
+							end
+						end
+						Refresh()
+					end)
+					None.Activated:Connect(function()
+						for Index, Item in Control.Items do
+							Config.Set[Item.Id] = nil
+							if Config.OnChange then
+								Config.OnChange(Item.Id, false)
+							end
+						end
+						Refresh()
+					end)
+					Height += 34
+				end
+				local LastGroup
+				for Index, Item in Control.Items do
+					if Item.Group ~= nil and Item.Group ~= LastGroup then
+						LastGroup = Item.Group
+						Order += 1
+						New("TextLabel", {
+							Size = UDim2.new(1, -6, 0, 20),
+							BackgroundTransparency = 1,
+							Text = tostring(Item.Group),
+							TextColor3 = Theme.Muted,
+							Font = Enum.Font.GothamBold,
+							TextSize = 11,
+							TextXAlignment = Enum.TextXAlignment.Left,
+							LayoutOrder = Order
+						}, List)
+						Height += 24
+					end
+					Order += 1
+					local Entry = New("TextButton", {
+						Size = UDim2.new(1, -6, 0, 30),
+						BackgroundColor3 = Theme.Pill,
+						BorderSizePixel = 0,
+						AutoButtonColor = false,
+						Text = Item.Label,
+						TextColor3 = Theme.Text,
+						Font = Enum.Font.Gotham,
+						TextSize = 13,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+						LayoutOrder = Order
+					}, List)
+					Round(Entry, 6)
+					New("UIPadding", {PaddingLeft = UDim.new(0, 34)}, Entry)
+					local Box = New("Frame", {
+						Position = UDim2.new(0, -26, 0.5, -7),
+						Size = UDim2.fromOffset(14, 14),
+						BackgroundColor3 = Theme.Off,
+						BorderSizePixel = 0
+					}, Entry)
+					Round(Box, 4)
+					Entries[Item.Id] = {Box = Box}
+					Entry.Activated:Connect(function()
+						-- Rows can be built from a thread with a different identity, so run the click at the high one.
+						WithIdentity(function()
+							if Config.Multi then
+								local On = Config.Set[Item.Id] ~= true
+								Config.Set[Item.Id] = On or nil
+								if Config.OnChange then
+									Config.OnChange(Item.Id, On)
+								end
+							else
+								Control.Current = Item.Id
+								Control.CurrentLabel = Item.Label
+								SetOpen(false)
+								if Config.OnSelect then
+									Config.OnSelect(Item.Id, Item.Label)
+								end
+							end
+							Refresh()
+						end)
+					end)
+					Height += 34
+				end
+				List.Size = UDim2.new(1, -16, 0, math.min(Height, 210))
+				Refresh()
+			end
+			function Control.SetItems(Self, Items)
+				Self.Items = Items
+				if Self.Current then
+					Self.CurrentLabel = nil
+					for Index, Item in Items do
+						if Item.Id == Self.Current then
+							Self.CurrentLabel = Item.Label
+						end
+					end
+				end
+				Rebuild()
+			end
+			function Control.SetCurrent(Self, Id)
+				Self.Current = Id
+				Self.CurrentLabel = nil
+				for Index, Item in Self.Items do
+					if Item.Id == Id then
+						Self.CurrentLabel = Item.Label
+					end
+				end
+				Refresh()
+			end
+			function Control.Refresh(Self)
+				Refresh()
+			end
+			if not Config.Multi and Config.Current then
+				Control.Current = Config.Current
+				Control.CurrentLabel = Config.CurrentLabel
+			end
+			Hook(Pill.Activated, function()
+				SetOpen(not Open)
+			end)
+			Rebuild()
+			return Control
+		end
+
+		-- Tabs
+		local Home = AddTab("Home")
+		local Combat = AddTab("Combat")
+		local Farm = AddTab("Auto Farm")
+		local Quest = AddTab("Auto Quest")
+		local Rush = AddTab("Boss Rush")
+		local Raid = AddTab("Auto Raid")
+		local Dungeon = AddTab("Dungeon")
+		local Travel = AddTab("Movement/TP")
+		local Settings = AddTab("Settings")
+
+		-- Home
+		Button(Home, "Claim all codes", function()
+			if Suite.Dead or Suite.ClaimingCodes then
+				return
+			end
+			local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			local Remote = Remotes and Remotes:FindFirstChild("Code")
+			if not Suite.Native.Codes or not Remote or not Remote:IsA("RemoteFunction") then
+				Suite:Notify("Codes", "Code data or redemption is unavailable.", 6, "error")
+				return
+			end
+			local Codes = {}
+			for Code, Reward in Suite.Native.Codes do
+				if not Reward.expired then
+					table.insert(Codes, Code)
+				end
+			end
+			table.sort(Codes)
+			Suite.ClaimingCodes = true
+			task.spawn(function()
+				local Claimed = 0
+				local Message = "No unexpired codes found."
+				local Index = 1
+				local Retries = 0
+				while Index <= #Codes and not Suite.Dead do
+					local Code = Codes[Index]
+					local Success, Result = pcall(Remote.InvokeServer, Remote, Code)
+					if Suite.Dead then
+						break
+					end
+					if Success and type(Result) == "table" then
+						if Result.ok == true then
+							Claimed += 1
+						end
+						local Reply = tostring(Result.message or "No message returned.")
+						Message = Code .. ": " .. Reply
+						if Result.needGroup then
+							break
+						end
+						if Result.ok ~= true and string.find(string.lower(Reply), "slow down", 1, true) then
+							Retries += 1
+							if Retries >= 3 then
+								Message ..= "\nStopped: the server is still limiting requests."
+								break
+							end
+							Suite:Notify("Codes", Message .. "\nRetrying in " .. 5 * Retries .. " seconds...", 6, "warn")
+							task.wait(5 * Retries)
+							continue
+						end
+						if Result.ok ~= true then
+							Suite:Notify("Codes", Message, 6, "warn")
+						end
+					else
+						Message = Code .. ": could not reach the server."
+						Suite:Notify("Codes", Message, 6, "error")
+					end
+					Retries = 0
+					Index += 1
+					if Index <= #Codes then
+						task.wait(3)
+					end
+				end
+				Suite.ClaimingCodes = false
+				if not Suite.Dead then
+					Suite:Notify("Codes", "Claimed " .. Claimed .. "/" .. #Codes .. ".\n" .. (Index <= #Codes and Message or "Finished checking codes."), 6, Claimed < #Codes and "warn" or "success")
+				end
+			end)
+		end, "Claim")
+		Note(Home, "Auto Farm kills the mobs you select. Auto Quest follows the quest line. They are separate, and only one can run at a time.", 62)
+		Note(Home, "Right Shift, the SILENT button or the - button hides this menu.", 62)
+		-- Debug tools
+		Note(Home, "Silent Hub | Copyright (c) SilentEdge. All rights reserved.", 24)
+		Note(Home, "Debug tools: use these when something goes wrong, then paste the copied report in the chat.", 40)
+		Controls.BossDebug = Toggle(Home, "Debug log (record boss/farm events)", false, function(Value)
+			Suite.BossDebug = Value
+			if Value then
+				Suite:DebugStart()
+			else
+				Suite:DebugStop()
+			end
+		end)
+		Button(Home, "Copy debug log", function()
+			Suite:SpyCopy()
+		end, "Copy")
+		Button(Home, "Clear debug log", function()
+			Suite:SpyClear()
+		end, "Clear")
+		local SpyButton
+		SpyButton = Button(Home, "Remote spy: record what the game sends/receives", function()
+			if Suite.Spying then
+				Suite:SpyStop()
+				SpyButton.Text = "Start"
+				SpyButton.BackgroundColor3 = Theme.Pill
+				Suite:Notify("Spy", "Stopped.", 3, "success")
+			else
+				Suite:SpyStart()
+				SpyButton.Text = "Stop"
+				SpyButton.BackgroundColor3 = Theme.Danger
+			end
+		end, "Start")
+		Button(Home, "Scan surroundings (copies report)", function()
+			Suite:ScanDungeon()
+		end, "Scan")
+		Button(Home, "Show enemies around me", function()
+			Suite:ListLoaded()
+		end, "Show")
+		Controls.WatchButtons = Toggle(Home, "Button watcher (logs every button/dialogue as it appears)", false, function(Value)
+			Suite.WatchButtons = Value
+			Suite.ButtonSeen = nil
+			if Value then
+				Suite:SpyAdd("button watcher started")
+				Suite:Notify("Button watcher", "On. Now do the steps by hand, then press Copy debug log.", 6, "success")
+			end
+		end)
+		Button(Home, "Print travel/kingdom data (copies report)", function()
+			Suite:PrintTravelData()
+		end, "Print")
+		Button(Home, "Print visible buttons", function()
+			Suite:PrintButtons()
+		end, "Print")
+		Button(Home, "Show on-screen hints", function()
+			Suite:ShowHints()
+		end, "Show")
+		Button(Home, "Print native API", function()
+			if not Suite.NativeReady then
+				Suite:Notify("Debug", "Game systems are not ready yet.", 5, "warn")
+				return
+			end
+			for Index, Name in {"Flight", "Combat", "State", "Kit"} do
+				local Keys = {}
+				for Key, Value in Suite.Native[Name] do
+					table.insert(Keys, tostring(Key) .. ":" .. typeof(Value))
+				end
+				table.sort(Keys)
+				local Line = Name .. " = " .. table.concat(Keys, ", ")
+				print("[Clover] " .. Line)
+				Suite:DebugLog("native " .. Line)
+			end
+			-- Anything on the player that looks like a broom or flight setting.
+			local Found = {}
+			for Key, Value in Player:GetAttributes() do
+				local Text = string.lower(tostring(Key))
+				if string.find(Text, "broom", 1, true) or string.find(Text, "fly", 1, true) or string.find(Text, "flight", 1, true) or string.find(Text, "glide", 1, true) then
+					table.insert(Found, tostring(Key) .. "=" .. tostring(Value))
+				end
+			end
+			Suite:DebugLog("native player flight attributes: " .. (#Found > 0 and table.concat(Found, ", ") or "none"))
+			Suite:Notify("Debug", "Printed Flight, Combat, State and Kit members. Use Copy debug log to copy them.", 6, "success")
+		end, "Print")
+
+		-- Combat
+		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
+			Suite:Set("Aura", Value)
+		end)
+		Controls.Skills = Toggle(Combat, "Auto skills (spam Z X C V G F)", Suite.Flags.Skills, function(Value)
+			Suite:Set("Skills", Value)
+		end)
+		Controls.Union = Toggle(Combat, "Auto Devil Union (transform again when ready)", Suite.Flags.Union, function(Value)
+			Suite:Set("Union", Value)
+			Suite.UnionNext = 0
+		end)
+		Controls.Potion = Toggle(Combat, "Auto health potion (uses your equipped potion)", Suite.Flags.Potion, function(Value)
+			Suite:Set("Potion", Value)
+		end)
+		Controls.PotionLow = Slider(Combat, "Drink when health is at or below (%)", 5, 70, Suite.PotionLow, 5, function(Value)
+			Suite.PotionLow = Value
+		end)
+		Controls.PotionStop = Slider(Combat, "Stop drinking when health is back to (%)", 50, 100, Suite.PotionStop, 5, function(Value)
+			Suite.PotionStop = Value
+		end)
+		Controls.GroundFight = Toggle(Combat, "Stand on the ground when fighting big bosses (instead of floating)", Suite.Flags.GroundFight, function(Value)
+			Suite:Set("GroundFight", Value)
+		end)
+		Controls.Broom = Toggle(Combat, "Fly on the broom while gliding between targets", Suite.Flags.Broom, function(Value)
+			Suite:Set("Broom", Value)
+		end)
+		Controls.SmartSwitch = Toggle(Combat, "Smart weapon switching", Suite.Flags.SmartSwitch, function(Value)
+			Suite:Set("SmartSwitch", Value)
+			Suite.NextEquip = 0
+		end)
+		Controls.SmartWeapons = Dropdown(Combat, "Smart switching weapons", {
+			Placeholder = "Smart switching weapons",
+			Current = Suite.SmartWeapons,
+			OnSelect = function(Id)
+				Suite.SmartWeapons = Id
+				Suite.SmartChoice = nil
+			end
+		})
+		Controls.SmartWeapons:SetItems({
+			{Id = "All", Label = "All (Grimoire, Sword, Melee)"},
+			{Id = "GrimoireSword", Label = "Grimoire and Sword only"},
+			{Id = "MeleeGrimoire", Label = "Melee and Grimoire only"},
+			{Id = "SwordMelee", Label = "Sword and Melee only"}
+		})
+		Controls.SkillInput = Dropdown(Combat, "Skill input", {
+			Placeholder = "Skill input",
+			Current = Suite.SkillInput,
+			OnSelect = function(Id)
+				Suite.SkillInput = Id
+			end
+		})
+		Controls.SkillInput:SetItems({
+			{Id = "Auto", Label = "Auto (detect device)"},
+			{Id = "Keyboard", Label = "Keyboard keys (PC)"},
+			{Id = "Mobile", Label = "Mobile buttons"},
+			{Id = "Tap", Label = "Mobile buttons: touch tap"},
+			{Id = "Signal", Label = "Mobile buttons: fire click"}
+		})
+		Button(Combat, "Learn mobile skill buttons", function()
+			Suite:StartLearn()
+		end, "Learn")
+		Button(Combat, "Forget learned buttons", function()
+			Suite:ForgetSkillButtons()
+		end, "Forget")
+		Controls.Chests = Toggle(Combat, "Auto open chests nearby", Suite.Flags.Chests, function(Value)
+			Suite:Set("Chests", Value)
+		end)
+		Controls.AutoAim = Toggle(Combat, "Auto aim (your own skills and attacks aim at the nearest mob or boss, also in dungeons)", Suite.Flags.AutoAim, function(Value)
+			Suite:Set("AutoAim", Value)
+		end)
+		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
+			Suite.AutoAimRange = Value
+		end)
+		Controls.Slot = Dropdown(Combat, "Attack slot", {
+			Placeholder = "Attack slot",
+			Current = Suite.Slot,
+			CurrentLabel = Suite.Slot,
+			OnSelect = function(Id)
+				Suite.Slot = Id
+				Suite.NextEquip = 0
+			end
+		})
+		Controls.Slot:SetItems({{Id = "Auto", Label = "Auto"}, {Id = "Melee", Label = "Melee"}, {Id = "Sword", Label = "Sword"}, {Id = "Grimoire", Label = "Grimoire"}})
+		Controls.Depth = Slider(Combat, "Farm depth", 1, 50, Suite.Depth, 0.5, function(Value)
+			Suite:SetDepth(Value)
+		end)
+		Controls.SkillCooldown = Slider(Combat, "Smart switch cooldown estimate (sec)", 1, 30, Suite.SkillCooldown, 0.5, function(Value)
+			Suite.SkillCooldown = Value
+		end)
+		Controls.SpamTime = Slider(Combat, "Smart switching: spam time per weapon (sec)", 1, 20, Suite.SpamTime, 0.5, function(Value)
+			Suite.SpamTime = Value
+		end)
+		Controls.SkillInterval = Slider(Combat, "Skill spam delay (sec)", 0.05, 1, Suite.SkillInterval, 0.05, function(Value)
+			Suite.SkillInterval = Value
+		end)
+		Controls.FlyHeight = Slider(Combat, "Glide flight height above the highest point (studs, 0 = straight line)", 0, 300, Suite.FlyHeight, 10, function(Value)
+			Suite.FlyHeight = Value
+		end)
+		Controls.TravelSpeed = Slider(Combat, "Travel speed between targets (studs/sec, 0 = instant)", 0, 400, Suite.TravelSpeed, 10, function(Value)
+			Suite.TravelSpeed = Value
+		end)
+		Note(Combat, "Travel speed: long jumps to another boss or farm spot now glide at this speed instead of snapping across the map in one frame, in case the game's anti-teleport protection is what blinds you and blocks damage. Lower it if the black screen still happens, 0 restores instant jumps. Debug tools are on the Home tab.", 110)
+		Note(Combat, "Auto Devil Union: works on its own, farm does not have to be on. When no union is active and your cooldown is over it selects the Devil slot, uses Z, X, C or V (your unlocked unions, one after another) and switches back. If the cooldown is not over it tries again every 15 seconds. Turn on the Debug log to see each step.", 98)
+		Note(Combat, "Auto skills spam Z X C V G F one after another as fast as the spam delay allows and ignore cooldowns (the game ignores a skill that is not ready). Smart switching spams every skill of the equipped weapon for the spam time, then moves to the next weapon (Grimoire, Sword, Melee) that has rested for the cooldown estimate. Boss no-damage reset reconnects to a boss that is not losing health. On mobile, press Learn, then tap your skill buttons in the order Z X C V G F.", 122)
+
+		-- Auto Farm (mobs and world bosses you pick)
+		Suite.Switches.Mobs = Toggle(Farm, "Auto Farm", Suite.Flags.Farm and Suite.Mode == "Mobs", function(Value)
+			Suite:Activate("Mobs", Value)
+		end)
+		Controls.MobList = Dropdown(Farm, "Select Mob", {Multi = true, Set = Suite.SelectedMobs, Placeholder = "Select Mob", EmptyText = function() return Suite.TargetsStatus or "No mobs found yet. Walk near some mobs, then press Refresh list." end, OnChange = function()
+			Suite.Target = nil
+		end})
+		Suite.Switches.Bosses = Toggle(Farm, "Auto World Boss", Suite.Flags.Farm and Suite.Mode == "Bosses", function(Value)
+			Suite:Activate("Bosses", Value)
+		end)
+		Controls.BossList = Dropdown(Farm, "Select World Boss", {Multi = true, Set = Suite.SelectedBosses, Placeholder = "Select World Boss", EmptyText = function() return Suite.TargetsStatus or "No bosses found yet. Go near a boss, then press Refresh list." end, OnChange = function()
+			Suite.Target = nil
+		end})
+		Button(Farm, "Refresh mob list", function()
+			Suite:RefreshNow()
+		end, "Refresh")
+		Button(Farm, "Show enemies around me", function()
+			Suite:ListLoaded()
+		end, "Show")
+		Note(Farm, "It kills the selected ones that are loaded and visits the spawn areas of the rest. Auto World Boss with nothing selected attacks any boss that is loaded. The lists only show the kingdom you are in and update when you change kingdom.", 74)
+
+		-- Auto Quest
+		Suite.Switches.Quest = Toggle(Quest, "Auto Quest", Suite.Flags.Farm and Suite.Mode == "Quest", function(Value)
+			Suite:Activate("Quest", Value)
+		end)
+		Controls.Bosses = Toggle(Quest, "Include boss quests", Suite.Flags.Bosses, function(Value)
+			Suite:Set("Bosses", Value)
+		end)
+		Note(Quest, "Takes the highest quest you can do in this kingdom, accepts it from the quest giver, and kills what it asks for.", 56)
+		-- Boss Rush
+		Suite.Switches.BossRush = Toggle(Rush, "Boss Rush", Suite.Flags.Farm and Suite.Mode == "BossRush", function(Value)
+			Suite:Activate("BossRush", Value)
+		end)
+		Controls.RushEnter = Toggle(Rush, "Auto enter the Gauntlet Spire (climb the Summit, repeat)", Suite.Flags.RushEnter, function(Value)
+			Suite:Set("RushEnter", Value)
+		end)
+		Button(Rush, "Save door spot here (stand at the Spire door)", function()
+			Suite:SaveDoorSpot()
+		end, "Save")
+		Controls.RushList = Dropdown(Rush, "Dungeon bosses", {Multi = true, Set = Suite.SelectedRush, Placeholder = "Auto-detect dungeon bosses", EmptyText = function() return Suite.TargetsStatus or "No bosses known yet. Enter the dungeon, then press Refresh list." end, OnChange = function()
+			Suite.Target = nil
+		end})
+		Controls.RushSpend = Toggle(Rush, "At the crest cap: stop, buy the ticked shop items, then keep climbing", Suite.Flags.RushSpend, function(Value)
+			Suite:Set("RushSpend", Value)
+		end)
+		Controls.CrestCap = Slider(Rush, "Crest cap to stop at", 500, 5000, Suite.CrestCap, 100, function(Value)
+			Suite.CrestCap = Value
+		end)
+		Controls.Shop = Toggle(Rush, "Auto buy from Brannoc's shop (Gauntlet Crests)", Suite.Flags.Shop, function(Value)
+			Suite:Set("Shop", Value)
+			Suite.ShopNext = 0
+			Suite.ShopFails = 0
+		end)
+		Controls.ShopList = Dropdown(Rush, "Shop items to buy", {Multi = true, Set = Suite.SelectedShop, Placeholder = "Select items to buy", EmptyText = function() return "Press Load shop list, or open Brannoc's shop once." end, OnChange = function(Id, On)
+			Suite.ShopBlocked = {}
+			Suite.ShopNext = 0
+			local Count = 0
+			for Key in Suite.SelectedShop do
+				Count += 1
+			end
+			Suite:DebugLog("shop pick: " .. tostring(Id) .. " " .. (On and "on" or "off") .. ", " .. Count .. " ticked")
+		end})
+		Button(Rush, "Load shop list (stand near Brannoc)", function()
+			Suite:HookRush()
+			local Before = Suite.ShopDataAt
+			if not Suite:ShopRequest() then
+				Suite:Notify("Shop", "Could not reach the shop remote.", 5, "warn")
+				return
+			end
+			task.delay(3, function()
+				if Suite.Dead then
+					return
+				end
+				if Suite.ShopDataAt ~= Before then
+					Suite:Notify("Shop", "Shop list loaded.", 4, "success")
+				else
+					Suite:Notify("Shop", "Brannoc did not answer. Walk up to him, talk to him, press shop once, then the list fills by itself.", 8, "warn")
+				end
+			end)
+		end, "Load")
+		Note(Rush, "Auto buy keeps buying the ticked items with your Gauntlet Crests until the shop stops selling them (daily limit), then retries after 10 minutes. It only buys while you are outside the dungeon and works best near Brannoc.", 74)
+		Button(Rush, "Refresh boss list", function()
+			Suite:RefreshNow()
+		end, "Refresh")
+		Note(Rush, "Auto enter: walks to the Gauntlet Spire door, holds the prompt, climbs the highest unlocked chapter (the Summit), kills the boss, and starts again once the game sends you out. Turn it off to use the old mode that only attacks a boss when you are already inside.", 86)
+		Note(Rush, "Old mode: only attacks dungeon bosses and never travels to map bosses. It waits until a dungeon boss is loaded, so enter the dungeon first. Leave the list empty to auto-detect dungeon bosses (bosses marked (map) are ignored), or tick specific bosses to attack only those. If it picks wrong, press Show enemies around me in Auto Farm near the boss.", 98)
+		-- Auto Raid
+		Suite.Switches.Abyss = Toggle(Dungeon, "Auto Abyss: after you enter, kill the room, pick a random card, go to the next room", Suite.Flags.Farm and Suite.Mode == "Abyss", function(Value)
+			Suite:Activate("Abyss", Value)
+		end)
+		Note(Dungeon, "Auto Abyss: enter the dungeon yourself, then turn it on. It kills every enemy, presses a random card when cards show up, and uses doors, portals and stairs to reach the next room. It never presses leave or exit. Turn on the Debug log to see each step (lines start with abyss:).", 86)
+		Suite.Switches.Dungeon = Toggle(Dungeon, "Auto Dungeon: Starless Well (enter, clear, loot, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Dungeon", function(Value)
+			Suite:Activate("Dungeon", Value)
+		end)
+		Button(Dungeon, "Save door spot here (stand at the Starless Well door)", function()
+			Suite:SaveDgDoor()
+		end, "Save")
+		Note(Dungeon, "Auto Dungeon walks to the Starless Well door, presses Enter, then on each floor kills the mobs, takes keys, opens chests, pulls levers, turns the mirrors until they are solved, lights the sockets with your lantern, and goes down the stairs. After the boss it presses KEEP LOOTING, opens the boss chest and looks for the exit door, then starts again.", 110)
+		Note(Dungeon, "It was built from one recorded run, so it may get stuck somewhere. Turn on the Debug log on the Home tab before you start: every step is logged as dungeon: ... Send me the last lines and the status text if it stops.", 74)
+		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
+			Suite:Activate("Raid", Value)
+		end)
+		Controls.RaidStart = Toggle(Raid, "Start raids automatically", Suite.Flags.RaidStart, function(Value)
+			Suite:Set("RaidStart", Value)
+		end)
+		Controls.RaidRepeat = Toggle(Raid, "Repeat raids", Suite.Flags.RaidRepeat, function(Value)
+			Suite:Set("RaidRepeat", Value)
+		end)
+		Button(Raid, "Save Rhoswen spot here", function()
+			Suite:SaveRaidSpot(true)
+		end, "Save")
+		Button(Raid, "Save circle spot here (stand in the start circle)", function()
+			Suite:SaveCircleSpot()
+		end, "Save")
+		Controls.RaidDepth = Slider(Raid, "Raid depth below enemies (0 = stand normally)", 0, 20, Suite.RaidDepth, 0.5, function(Value)
+			Suite.RaidDepth = Value
+		end)
+		Note(Raid, "Turn on Auto Raid. Pick your raid once by hand at the warden (the game remembers it). It walks to Warden Rhoswen Ashe, talks to her, chooses Raids, presses START RAID, stands in the circle, fights every wave and the boss, leaves through the exit portal and starts the next raid. If it cannot find her, stand next to her once and press Save Rhoswen spot here. If the menu after Raids does not start the raid, open it by hand, then use Print visible buttons on the Home tab and paste the output.", 122)
+		Note(Raid, "The wave, enemies left and time left show in the status box. The game's own raid messages tell the script when a wave starts, when it is cleared, and when the raid ends.", 62)
+
+		-- Movement / TP
+		Controls.TeleportList = Dropdown(Travel, "Teleport to", {
+			Placeholder = "Choose a mob or boss",
+			OnSelect = function(Id)
+				Suite.TeleportChoice = Id
+			end
+		})
+		Button(Travel, "Teleport to chosen target", function()
+			Suite:TeleportTarget(Suite.TeleportChoice)
+		end, "Go")
+		Button(Travel, "Teleport to nearest selected mob", function()
+			Suite:TeleportNearest(Suite.SelectedMobs, "mobs")
+		end, "Go")
+		Button(Travel, "Teleport to nearest selected boss", function()
+			Suite:TeleportNearest(Suite.SelectedBosses, "bosses")
+		end, "Go")
+		Note(Travel, "Kingdom travel: sends you to another kingdom like the Border Envoy does. The trip loads a new place, so the script is queued to start again automatically if your executor supports it.", 74)
+		for Index, Kingdom in Suite.Kingdoms do
+			Button(Travel, "Travel to the " .. Kingdom .. " Kingdom", function()
+				Suite:GoKingdom(Kingdom)
+			end, "Go")
+		end
+		Controls.ReloadOnTeleport = Toggle(Travel, "Re-run CloverSuite.lua after the trip", true, function(Value)
+			Suite.ReloadOnTeleport = Value
+		end)
+		Note(Travel, "Turn the farm off first. While it is running it moves your character itself.", 44)
+
+		-- Settings
+		Controls.AntiAfk = Toggle(Settings, "Anti-AFK (stops the 20 minute idle disconnect)", Suite.Flags.AntiAfk, function(Value)
+			Suite:Set("AntiAfk", Value)
+		end)
+		Controls.AfkMethod = Dropdown(Settings, "Anti-AFK input", {
+			Placeholder = "Anti-AFK input",
+			Current = Suite.AfkMethod,
+			OnSelect = function(Id)
+				Suite.AfkMethod = Id
+			end
+		})
+		Controls.AfkMethod:SetItems({
+			{Id = "Auto", Label = "Auto (touch on phone, mouse on PC)"},
+			{Id = "Touch", Label = "Touch tap (keeps the mobile interface)"},
+			{Id = "Mouse", Label = "Mouse click (PC)"}
+		})
+		Button(Settings, "Test anti-AFK now", function()
+			if Suite:AntiAfkPing() then
+				Suite:Notify("Anti-AFK", string.format("Input sent. It has sent %d so far and also sends one every 5 minutes.", Suite.AfkPings or 0), 6, "success")
+			else
+				Suite:Notify("Anti-AFK", "Your executor blocked the fake input. Anti-AFK may not work here.", 7, "error")
+			end
+		end, "Test")
+		Controls.Overlay = Toggle(Settings, "Show status box", Suite.OverlayEnabled, function(Value)
+			Suite.OverlayEnabled = Value
+		end)
+		Controls.SwitchDelay = Slider(Settings, "Target switch delay (sec)", 0, 30, Suite.SwitchDelay, 0.5, function(Value)
+			Suite.SwitchDelay = Value
+		end)
+		Controls.AttackDelay = Slider(Settings, "Extra attack delay (sec)", 0, 3, Suite.AttackDelay, 0.1, function(Value)
+			Suite.AttackDelay = Value
+		end)
+		Note(Settings, "Switch delay: how long to wait after a kill, and at each spawn area, before moving to the next selected target. Extra attack delay is added between attacks.", 62)
+		Note(Settings, "Configurations save your selected mobs and bosses, delays, farm depth, attack slot, kill aura and the other toggles on this page.", 62)
+		if not Suite:ConfigFiles() then
+			Note(Settings, "Your executor cannot save files, so configurations are only kept until you leave the game.", 50)
+		end
+		local ConfigName = TextInput(Settings, "Config name", "Type a name")
+		Controls.ConfigList = Dropdown(Settings, "Saved configs", {
+			Placeholder = "Choose a config",
+			EmptyText = function()
+				return "No saved configs yet. Type a name and press Add."
+			end,
+			OnSelect = function(Id)
+				Suite.ConfigChoice = Id
+				ConfigName:Set(Id)
+			end
+		})
+		local function PublishConfigs()
+			local Items = {}
+			local Default = Suite:DefaultRead()
+			for Index, Name in Suite:ConfigNames() do
+				table.insert(Items, {Id = Name, Label = Name .. (Name == Default and "  (default)" or "")})
+			end
+			Controls.ConfigList:SetItems(Items)
+			local Found = false
+			for Index, Item in Items do
+				if Item.Id == Suite.ConfigChoice then
+					Found = true
+				end
+			end
+			if not Found then
+				Suite.ConfigChoice = nil
+			end
+			Controls.ConfigList:SetCurrent(Suite.ConfigChoice)
+		end
+		Button(Settings, "Add new config", function()
+			local Name = Suite:ConfigName(ConfigName:Get())
+			if not Name then
+				Suite:Notify("Config", "Type a name first (letters, numbers, spaces, - and _).", 5, "warn")
+				return
+			end
+			for Index, Existing in Suite:ConfigNames() do
+				if Existing == Name then
+					Suite:Notify("Config", "A config called \"" .. Name .. "\" already exists. Choose it and press Update instead.", 6, "warn")
+					return
+				end
+			end
+			if Suite:ConfigWrite(Name, Suite:ConfigSnapshot()) then
+				Suite.ConfigChoice = Name
+				PublishConfigs()
+				Suite:Notify("Config", "Saved \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Could not save the config.", 6, "error")
+			end
+		end, "Add")
+		Button(Settings, "Update selected config", function()
+			local Old = Suite.ConfigChoice
+			if not Old then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			local Name = Suite:ConfigName(ConfigName:Get()) or Old
+			if Name ~= Old then
+				for Index, Existing in Suite:ConfigNames() do
+					if Existing == Name then
+						Suite:Notify("Config", "A config called \"" .. Name .. "\" already exists.", 6, "warn")
+						return
+					end
+				end
+			end
+			if not Suite:ConfigWrite(Name, Suite:ConfigSnapshot()) then
+				Suite:Notify("Config", "Could not save the config.", 6, "error")
+				return
+			end
+			if Name ~= Old then
+				Suite:ConfigDelete(Old)
+				if Suite:DefaultRead() == Old then
+					Suite:DefaultWrite(Name)
+				end
+			end
+			Suite.ConfigChoice = Name
+			PublishConfigs()
+			Suite:Notify("Config", Name ~= Old and ("Renamed and updated \"" .. Name .. "\".") or ("Updated \"" .. Name .. "\" with your current settings."), 5, "success")
+		end, "Update")
+		Button(Settings, "Load selected config", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			local Data = Suite:ConfigRead(Name)
+			if not Data then
+				Suite:Notify("Config", "Could not read \"" .. Name .. "\".", 6, "error")
+				return
+			end
+			local Ok, Failure = pcall(Suite.ConfigApply, Suite, Data)
+			if Ok then
+				Suite:Notify("Config", "Loaded \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Loaded with an error: " .. string.sub(tostring(Failure), 1, 100), 7, "warn")
+			end
+		end, "Load")
+		Button(Settings, "Use selected config as the default (loads when the script starts)", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			Suite:DefaultWrite(Name)
+			PublishConfigs()
+			Suite:Notify("Config", "\"" .. Name .. "\" will load by itself every time you run the script.", 6, "success")
+		end, "Default")
+		Button(Settings, "Stop loading a default config", function()
+			Suite:DefaultWrite(nil)
+			PublishConfigs()
+			Suite:Notify("Config", "No default config. The script starts with its normal settings.", 5, "success")
+		end, "Clear")
+		local DeleteArmed = false
+		local DeleteButton
+		DeleteButton = Button(Settings, "Delete selected config", function()
+			local Name = Suite.ConfigChoice
+			if not Name then
+				Suite:Notify("Config", "Choose a saved config first.", 5, "warn")
+				return
+			end
+			if not DeleteArmed then
+				DeleteArmed = true
+				DeleteButton.Text = "Sure?"
+				DeleteButton.BackgroundColor3 = Theme.Danger
+				task.delay(3, function()
+					DeleteArmed = false
+					if DeleteButton.Parent then
+						DeleteButton.Text = "Delete"
+						DeleteButton.BackgroundColor3 = Theme.Pill
+					end
+				end)
+				return
+			end
+			DeleteArmed = false
+			DeleteButton.Text = "Delete"
+			DeleteButton.BackgroundColor3 = Theme.Pill
+			if Suite:ConfigDelete(Name) then
+				if Suite:DefaultRead() == Name then
+					Suite:DefaultWrite(nil)
+				end
+				Suite.ConfigChoice = nil
+				ConfigName:Set("")
+				PublishConfigs()
+				Suite:Notify("Config", "Deleted \"" .. Name .. "\".", 4, "success")
+			else
+				Suite:Notify("Config", "Could not delete \"" .. Name .. "\".", 6, "error")
+			end
+		end, "Delete")
+		PublishConfigs()
+		Note(Settings, "The mobs, bosses and boss positions you discover are saved automatically in CloverAdventure/targets.json and loaded every time you run the script.", 62)
+		Button(Settings, "Forget saved mobs and bosses", function()
+			Suite:ForgetKnownTargets()
+			Suite:Notify("Targets", "Cleared the saved mob and boss list. It will be rebuilt as you walk around.", 6, "success")
+		end, "Forget")
+		Controls.LauncherX = Slider(Settings, "SILENT button: left (0) to right (100)", 0, 100, 100, 1, function(Value)
+			if Suite.MoveLauncher then
+				Suite:MoveLauncher(Value / 100, Suite.LauncherFractionY or 0)
+				Suite.LauncherFractionX = Value / 100
+			end
+		end)
+		Controls.LauncherY = Slider(Settings, "SILENT button: top (0) to bottom (100)", 0, 100, 0, 1, function(Value)
+			if Suite.MoveLauncher then
+				Suite.LauncherFractionY = Value / 100
+				Suite:MoveLauncher(Suite.LauncherFractionX or 1, Value / 100)
+			end
+		end)
+		Button(Settings, "Reset the SILENT button position", function()
+			if Suite.ResetLauncher then
+				Suite:ResetLauncher()
+			end
+		end, "Reset")
+		Note(Settings, "You can also drag the SILENT button itself. If dragging does not work on your device, use the two sliders above.", 40)
+		Button(Settings, "Unload script", function()
+			Suite:Destroy()
+		end, "Unload")
+
+		-- Floating buttons and status box
+		local Launcher = New("TextButton", {
+			Name = "Launcher",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 12),
+			Size = UDim2.fromOffset(80, 34),
+			BackgroundColor3 = Theme.Bar,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "SILENT",
+			TextColor3 = Theme.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 13
+		}, Gui)
+		Round(Launcher, 8)
+		New("UIStroke", {Color = Color3.fromRGB(60, 60, 66), Thickness = 1}, Launcher)
+		-- Drag the CLOVER button anywhere; a tap without dragging shows or hides the menu.
+		local LauncherDrag, LauncherMoved, LauncherGrab, LauncherStart
+		local function PlaceLauncher(X, Y)
+			local Size = Gui.AbsoluteSize
+			if Size.X < 100 or Size.Y < 100 then
+				local Camera = workspace.CurrentCamera
+				Size = Camera and Camera.ViewportSize or Vector2.new(800, 600)
+			end
+			X = math.clamp(X, 0, math.max(0, Size.X - Launcher.AbsoluteSize.X))
+			Y = math.clamp(Y, 0, math.max(0, Size.Y - Launcher.AbsoluteSize.Y))
+			Launcher.AnchorPoint = Vector2.new(0, 0)
+			Launcher.Position = UDim2.fromOffset(X, Y)
+			Suite.LauncherPos = Vector2.new(X, Y)
+		end
+		if Preferences and typeof(Preferences.LauncherPos) == "Vector2" then
+			PlaceLauncher(Preferences.LauncherPos.X, Preferences.LauncherPos.Y)
+		end
+		function Suite.MoveLauncher(Self, FractionX, FractionY)
+			local Size = Gui.AbsoluteSize
+			if Size.X < 100 or Size.Y < 100 then
+				local Camera = workspace.CurrentCamera
+				Size = Camera and Camera.ViewportSize or Vector2.new(800, 600)
+			end
+			PlaceLauncher((Size.X - Launcher.AbsoluteSize.X) * FractionX, (Size.Y - Launcher.AbsoluteSize.Y) * FractionY)
+		end
+		function Suite.ResetLauncher(Self)
+			Launcher.AnchorPoint = Vector2.new(1, 0)
+			Launcher.Position = UDim2.new(1, -12, 0, 12)
+			Suite.LauncherPos = nil
+		end
+		Hook(Launcher.InputBegan, function(Input)
+			if IsPress(Input) then
+				LauncherDrag = true
+				LauncherMoved = false
+				LauncherStart = Input.Position
+				LauncherGrab = Input.Position - Launcher.AbsolutePosition
+			end
+		end)
+		Hook(UserInputService.InputChanged, function(Input)
+			if LauncherDrag and IsMove(Input) then
+				if not LauncherMoved and (Input.Position - LauncherStart).Magnitude > 6 then
+					LauncherMoved = true
+				end
+				if LauncherMoved then
+					local Origin = Gui.AbsolutePosition
+					PlaceLauncher(Input.Position.X - Origin.X - LauncherGrab.X, Input.Position.Y - Origin.Y - LauncherGrab.Y)
+				end
+			end
+		end)
+		Hook(UserInputService.InputEnded, function(Input)
+			if LauncherDrag and IsPress(Input) then
+				LauncherDrag = false
+				if not LauncherMoved then
+					SetVisible(not Window.Visible)
+				end
+			end
+		end)
+		Hook(Window:GetPropertyChangedSignal("Visible"), function()
+			Launcher.BackgroundColor3 = Window.Visible and Theme.Bar or Color3.fromRGB(70, 70, 78)
+		end)
+		Suite.Launcher = Launcher
+		local StatusLabel = New("TextLabel", {
+			Name = "StatusLabel",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 52),
+			Size = UDim2.fromOffset(300, 100),
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+			Text = "",
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Visible = false
+		}, Gui)
+		Round(StatusLabel, 6)
+		Suite.StatusLabel = StatusLabel
+
+		Hook(UserInputService.InputBegan, function(Input, Processed)
+			if Processed or UserInputService:GetFocusedTextBox() then
+				return
+			end
+			if Input.KeyCode == Enum.KeyCode.RightShift or Input.KeyCode == Enum.KeyCode.RightControl then
+				SetVisible(not Window.Visible)
+			end
+		end)
+
+		Suite:LoadKnownTargets()
+		Suite:LoadSkillButtons()
+		Suite:LoadRaidSettings()
+		-- A fresh run loads the default config. A re-run after a kingdom trip keeps the settings it carried over.
+		local Keep = Environment.CloverKeepSettings
+		Environment.CloverKeepSettings = nil
+		if not Keep then
+			Suite:LoadDefaultConfig()
+		end
+		Select(Farm)
+		if Preferences and Preferences.Visible == false then
+			SetVisible(false)
+		end
+		if Preferences and Preferences.Flags and Preferences.Flags.Farm then
+			Suite:Activate(Suite.Mode, true)
+		end
+	end)
+	if Suite.Dead then
+		return Suite
+	end
+	if not Ready then
+		Suite:Destroy()
+		error("Clover UI setup failed: " .. tostring(Failure), 0)
+	end
+end
+
+task.spawn(function()
+	if setthreadidentity then
+		setthreadidentity(2)
+	end
+	while not Suite.Dead do
+		if game:IsLoaded() then
+			local Success, Result = pcall(Suite.Tick, Suite)
+			if not Success then
+				Suite:StopMotion(true)
+				Suite.Status = "Worker error: " .. string.sub(tostring(Result), 1, 150)
+			end
+		end
+		pcall(Suite.UpdateStatus, Suite)
+		pcall(Suite.AntiAfkStep, Suite)
+		pcall(Suite.LearnCheck, Suite)
+		pcall(Suite.ButtonWatchStep, Suite)
+		task.wait((Suite.Flags.Farm or Suite.Flags.Aura or Suite.Flags.Chests) and 0.1 or 0.5)
+	end
+end)
+return Suite
