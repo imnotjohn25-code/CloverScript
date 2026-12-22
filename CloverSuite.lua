@@ -6200,6 +6200,27 @@ function Suite.UnionStep(Self, Root, Humanoid)
 	end)
 end
 
+function Suite.ParryStep(Self)
+	if Self.Dead or not Self.Flags.AutoParry then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.ParryNext or 0) then
+		return
+	end
+	Self.ParryNext = Now + 0.1 -- adjust spam delay (in seconds) as needed
+
+	-- Replace with the game's actual parry call/key/remote:
+	if Self.NativeReady and Self.Native.Combat and type(Self.Native.Combat.parry) == "function" then
+		pcall(Self.Native.Combat.parry)
+	else
+		-- Fallback: tap F key (change Enum.KeyCode.F if parry is a different key)
+		task.spawn(SendKey, true, {Name = "F", Code = Enum.KeyCode.F})
+		task.delay(0.05, SendKey, false, {Name = "F", Code = Enum.KeyCode.F})
+	end
+end
+
+
 function Suite.Tick(Self)
 	if Self.Dead then
 		return
