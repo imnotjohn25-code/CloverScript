@@ -41,8 +41,8 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.83",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false, AutoParry = false},
+	Version = "2026-12-22.84",
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -688,29 +688,12 @@ function Suite.CancelWork(Self)
 	Self:CloseDialog()
 end
 
-
-local SettableFlags = {
-	Aura = true, Bosses = true, Skills = true, SmartSwitch = true,
-	Chests = true, Puzzles = true, Hints = true, AntiAfk = true,
-	RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = true,
-	Union = true, Shop = true, Broom = true, GroundFight = true,
-	RushSpend = true, Potion = true, AutoParry = true
-}
-
 function Suite.Set(Self, Key, Value)
-	if not SettableFlags[Key] then
+	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" and Key ~= "Potion" then
 		return
 	end
 	Self.Flags[Key] = Value == true
 end
-
-function Suite.RefreshSwitches(Self)
-	for Mode, Control in Self.Switches do
-		Control:Set(Self.Flags.Farm and Self.Mode == Mode, true)
-	end
-end
-
-
 
 function Suite.RefreshSwitches(Self)
 	for Mode, Control in Self.Switches do
@@ -775,24 +758,6 @@ function Suite.Destroy(Self)
 	if Self.Gui then
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
-end
-local function FindNearestPlayerAim(Self, RootPosition, Radius)
-	local BestPos, BestDist
-	for _, OtherPlayer in Players:GetPlayers() do
-		if OtherPlayer ~= Player then
-			local Character = OtherPlayer.Character
-			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
-				local Distance = (Root.Position - RootPosition).Magnitude
-				if Distance <= Radius and (not BestDist or Distance < BestDist) then
-					BestDist = Distance
-					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-				end
-			end
-		end
-	end
-	return BestPos
 end
 
 function Suite.LoadNative(Self)
@@ -883,10 +848,6 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
-				end
-				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
 				end
 			end
 		end
@@ -5791,6 +5752,32 @@ end
 -- Auto health potion: starts when health is at or below PotionLow percent, keeps using potions until
 -- health is back at PotionStop percent. The game's own hotbar button (Hotbar.Potion_Health, text "x27" = how many
 -- are left) is pressed, so it always uses the potion you have equipped. The remote is UsePotion.
+-- Auto parry: fires ManaArts "parry" repeatedly while the toggle is on.
+Suite.ParryOn = false
+Suite.ParryInterval = 0.3
+function Suite.ParryStep(Self)
+	if Self.Dead or not Self.ParryOn then
+		return
+	end
+	local Now = os.clock()
+	if Now < (Self.ParryNext or 0) then
+		return
+	end
+	Self.ParryNext = Now + Self.ParryInterval
+	local Remote = Self.ParryRemote
+	if not Remote or not Remote.Parent then
+		local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		Remote = (Remotes and Remotes:FindFirstChild("ManaArts")) or ReplicatedStorage:FindFirstChild("ManaArts", true)
+		Self.ParryRemote = Remote
+		if not Remote then
+			Self.ParryNext = Now + 3
+			Self:DebugLog("parry: ManaArts remote not found")
+			return
+		end
+	end
+	pcall(Remote.FireServer, Remote, "parry")
+end
+
 function Suite.PotionStep(Self)
 	if Self.Dead or not Self.Flags.Potion then
 		Self.PotionActive = false
@@ -6200,27 +6187,6 @@ function Suite.UnionStep(Self, Root, Humanoid)
 	end)
 end
 
-function Suite.ParryStep(Self)
-	if Self.Dead or not Self.Flags.AutoParry then
-		return
-	end
-	local Now = os.clock()
-	if Now < (Self.ParryNext or 0) then
-		return
-	end
-	Self.ParryNext = Now + 0.1 -- adjust spam delay (in seconds) as needed
-
-	-- Replace with the game's actual parry call/key/remote:
-	if Self.NativeReady and Self.Native.Combat and type(Self.Native.Combat.parry) == "function" then
-		pcall(Self.Native.Combat.parry)
-	else
-		-- Fallback: tap F key (change Enum.KeyCode.F if parry is a different key)
-		task.spawn(SendKey, true, {Name = "F", Code = Enum.KeyCode.F})
-		task.delay(0.05, SendKey, false, {Name = "F", Code = Enum.KeyCode.F})
-	end
-end
-
-
 function Suite.Tick(Self)
 	if Self.Dead then
 		return
@@ -6258,7 +6224,6 @@ function Suite.Tick(Self)
 	Self:ShopStep()
 	Self:PotionStep()
 	Self:ParryStep()
-
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -7461,10 +7426,9 @@ do
 		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
 			Suite.AutoAimRange = Value
 		end)
-		Controls.AutoParry = Toggle(Combat, "Auto parry (spam parry)", Suite.Flags.AutoParry, function(Value)
-			Suite:Set("AutoParry", Value)
+		Controls.AutoParry = Toggle(Combat, "Auto parry (spams the parry button)", Suite.ParryOn, function(Value)
+			Suite.ParryOn = Value
 		end)
-
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
