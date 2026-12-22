@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-22.84",
+	Version = "2026-12-15.83",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,97 +759,169 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
-
-function Suite.LoadNative(Self)
-local function GetLiveRoot(Self)
-	local Root = Self.Root
-	if Root and Root.Parent and Root:IsDescendantOf(workspace) then
-		return Root
-	end
-	local Char = Player.Character
-	local HRP = Char and Char:FindFirstChild("HumanoidRootPart")
-	if HRP and HRP:IsA("BasePart") and HRP:IsDescendantOf(workspace) then
-		Self.Root = HRP
-		return HRP
-	end
-	return nil
-end
-
-function Suite.FindAimTarget(Self, Origin, Range, AllowIgnored)
-	local Now = os.clock()
-	local Best, BestDist
-	for _, Record in pairs(Self.Enemies) do
-		if Record and Record.Model and Record.Model.Parent == Record.Home then
-			local Root = Record.Root
-			local Hum = Record.Humanoid
-			if Root and Root:IsA("BasePart") and Root:IsDescendantOf(workspace) and Hum and Hum.Health > 0 then
-				if type(Record.Id) == "string" and Record.Id ~= "" then
-					if Record.Model:GetAttribute("TrainingDummy") ~= true
-						and Record.Model:GetAttribute("Immortal") ~= true
-						and not Record.Model:FindFirstChildOfClass("ForceField") then
-						local Untouchable = Record.Model:GetAttribute("Untouchable")
-						local Protected = type(Untouchable) == "number"
-							and math.abs(Untouchable) < math.huge
-							and Untouchable > workspace:GetServerTimeNow()
-						if not Protected and (AllowIgnored or (Self.IgnoreEnemy[Record] or 0) < Now) then
-							local Dist = (Root.Position - Origin).Magnitude
-							if Dist <= Range and (not BestDist or Dist < BestDist) then
-								Best = Record
-								BestDist = Dist
-							end
-						end
-					end
+local function FindNearestPlayerAim(Self, RootPosition, Radius)
+	local BestPos, BestDist
+	for _, OtherPlayer in Players:GetPlayers() do
+		if OtherPlayer ~= Player then
+			local Character = OtherPlayer.Character
+			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
+				local Distance = (Root.Position - RootPosition).Magnitude
+				if Distance <= Radius and (not BestDist or Distance < BestDist) then
+					BestDist = Distance
+					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
 				end
 			end
 		end
 	end
-	return Best
+	return BestPos
 end
 
-local Combat = Self.Native.Combat
-if Combat and type(Combat.aim) == "function" then
-	if Combat.aim ~= Self.AimAdapter then
-		Self.OriginalAim = Combat.aim
+function Suite.LoadNative(Self)
+	if Self.NativeReady or os.clock() < Self.NextLoad then
+		return
 	end
-	Self.AimAdapter = function(...)
-		if Self.Dead then
-			return Self.OriginalAim and Self.OriginalAim(...) or nil
+	Self.NextLoad = os.clock() + 2
+	Player = Players.LocalPlayer
+	local Shared = ReplicatedStorage:FindFirstChild("Shared")
+	local Data = Shared and Shared:FindFirstChild("Data")
+	local Scripts = Player and Player:FindFirstChildOfClass("PlayerScripts")
+	local Client = Scripts and Scripts:FindFirstChild("Client")
+	local Controllers = Client and Client:FindFirstChild("Controllers")
+	local Effects = Client and Client:FindFirstChild("VFX")
+	local M1 = Effects and Effects:FindFirstChild("M1")
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Quest = Remotes and Remotes:FindFirstChild("Quest")
+	local Dialog = Remotes and Remotes:FindFirstChild("Dialog")
+	if not Data or not Controllers or not Quest or not Dialog then
+		return
+	end
+	local Ready = true
+	Self.NativeStatus = "Waiting for native systems"
+	for Key, Path in {
+		State = {Client, "State"},
+		Combat = {Controllers, "CombatController"},
+		HubRules = {Client, "HubRules"},
+		Kit = {Effects, "Kit"},
+		Flight = {Client, "Flight"},
+		Tune = {M1, "Tune"},
+		Weapons = {Data, "Weapons"},
+		Quests = {Data, "Quests"},
+		Enemies = {Data, "Enemies"},
+		World = {Data, "World"},
+		Regions = {Data, "Regions"},
+		Styles = {Data, "FightingStyles"},
+		Blades = {Data, "AntiMagicBlades"},
+		Codes = {Data, "Codes"},
+		Realm = {Shared, "Realm"},
+		Config = {Shared, "Config"}
+	} do
+		if not Self.Native[Key] then
+			local Object = Path[1] and Path[1]:FindFirstChild(Path[2])
+			if Object and Object:IsA("ModuleScript") then
+				local Success, Result = pcall(require, Object)
+				if Self.Dead then
+					return
+				end
+				if Success and type(Result) == "table" then
+					Self.Native[Key] = Result
+				else
+					Self.NativeStatus = Key .. ": " .. string.sub(tostring(Result), 1, 120)
+				end
+			end
 		end
-		if Self.AttackThread == coroutine.running() and Self.AttackAim then
+		if not Self.Native[Key] and Key ~= "Codes" then
+			Ready = false
+		end
+	end
+	if not Ready then
+		return
+	end
+	local Combat = Self.Native.Combat
+	Self.OriginalAim = Combat.aim
+	Self.AimAdapter = function(...)
+		if not Self.Dead and Self.AttackThread == coroutine.running() and Self.AttackAim then
 			return Self.AttackAim
 		end
-		if Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
+		if not Self.Dead and Self.SkillAim and os.clock() < (Self.SkillAimUntil or 0) then
 			return Self.SkillAim
 		end
-		if Self.Flags.AutoAim then
-			local Root = GetLiveRoot(Self)
-			if Root then
-				local Range = Self.AutoAimRange or 80
+		if not Self.Dead and Self.Flags.AutoAim then
+			local Root = Self.Root
+			if Root and Root.Parent then
+				-- Dungeon, raid and Boss Rush enemies are not in the game's normal enemy list, so accept any enemy
+				-- model here, and scan the world for them when none is tracked yet.
+				local Range = Self.AutoAimRange
 				if Player:GetAttribute("Dungeon") ~= nil then
 					Range = math.max(Range, 250)
 				end
-				-- Accept dungeon/raid/Boss Rush mobs without mutating Self.LooseEnemies
-				local Record = Self:FindAimTarget(Root.Position, Range, false)
+				local Loose = Self.LooseEnemies
+				Self.LooseEnemies = true
+				local Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				if not Record then
-					if os.clock() >= (Self.NextRushScan or 0) then
-						Self:ScanOutsideEnemies()
-					end
-					Record = Self:FindAimTarget(Root.Position, Range, true)
+					Self:ScanOutsideEnemies()
+					Record = Self:FindAnyEnemy(Root.Position, Range, false)
 				end
-				if Record and Record.Root then
-					local Hum = Record.Humanoid
-					local OffsetY = (Hum and Hum.RigType == Enum.HumanoidRigType.R15) and 1.0 or 0.6
-					return Record.Root.Position + Vector3.new(0, OffsetY, 0)
+				Self.LooseEnemies = Loose
+				if Record and Record.Root and Record.Root.Parent then
+					return Record.Root.Position + Vector3.new(0, 0.6, 0)
+				end
+				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
+				if PlayerAim then
+					return PlayerAim
 				end
 			end
 		end
-		if Self.OriginalAim then
-			return Self.OriginalAim(...)
-		end
+		return Self.OriginalAim(...)
 	end
 	Combat.aim = Self.AimAdapter
+	Self.QuestRemote = Quest
+	table.insert(Self.Connections, Dialog.OnClientEvent:Connect(function(Kind, City)
+		if Kind == "Envoy" and type(City) == "string" then
+			Self.EnvoyCity = City
+		end
+		local Pending = Self.PendingQuest
+		if Pending and Pending.Kind == "Accept" and Kind == "Quest" and City == Pending.Quest.city then
+			Pending.Authorized = true
+		end
+	end))
+	table.insert(Self.Connections, Self.Native.State.changed:Connect(function()
+		Self.Target = nil
+	end))
+	Self.NativeStatus = "Native combat and quest systems ready"
+	Self.NativeReady = true
 end
 
+function Suite.TrackEnemy(Self, Model)
+	if not Model:IsA("Model") or Self.Enemies[Model] then
+		return
+	end
+	local Record = {Model = Model, Home = Model.Parent, Connections = {}}
+	Self.Enemies[Model] = Record
+	local function Refresh()
+		Record.Id = Model:GetAttribute("EnemyId")
+		Record.Root = Model:FindFirstChild("HumanoidRootPart")
+		Record.Humanoid = Model:FindFirstChildOfClass("Humanoid")
+	end
+	Refresh()
+	table.insert(Record.Connections, Model.ChildAdded:Connect(Refresh))
+	table.insert(Record.Connections, Model.ChildRemoved:Connect(Refresh))
+	table.insert(Record.Connections, Model:GetAttributeChangedSignal("EnemyId"):Connect(Refresh))
+	table.insert(Record.Connections, Model.AncestryChanged:Connect(function()
+		if Model.Parent ~= Record.Home then
+			for Index, Connection in Record.Connections do
+				Connection:Disconnect()
+			end
+			table.clear(Record.Connections)
+			Self.Enemies[Model] = nil
+			Self.IgnoreEnemy[Record] = nil
+			if Self.Target == Record then
+				Self.Target = nil
+			end
+		end
+	end))
+end
 
 function Suite.TrackWorld(Self)
 	local Folder = workspace:FindFirstChild("Enemies")
