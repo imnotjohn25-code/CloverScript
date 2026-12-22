@@ -42,7 +42,7 @@ if Previous then
 end
 local Suite = {
 	Version = "2026-12-15.83",
-	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
+	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false, AutoParry = false},
 	Slot = "Auto",
 	Mode = "Mobs",
 	SelectedMobs = {},
@@ -688,12 +688,29 @@ function Suite.CancelWork(Self)
 	Self:CloseDialog()
 end
 
+
+local SettableFlags = {
+	Aura = true, Bosses = true, Skills = true, SmartSwitch = true,
+	Chests = true, Puzzles = true, Hints = true, AntiAfk = true,
+	RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = true,
+	Union = true, Shop = true, Broom = true, GroundFight = true,
+	RushSpend = true, Potion = true, AutoParry = true
+}
+
 function Suite.Set(Self, Key, Value)
-	if Key ~= "Aura" and Key ~= "Bosses" and Key ~= "Skills" and Key ~= "SmartSwitch" and Key ~= "Chests" and Key ~= "Puzzles" and Key ~= "Hints" and Key ~= "AntiAfk" and Key ~= "RaidStart" and Key ~= "RaidRepeat" and Key ~= "RushEnter" and Key ~= "AutoAim" and Key ~= "Union" and Key ~= "Shop" and Key ~= "Broom" and Key ~= "GroundFight" and Key ~= "RushSpend" and Key ~= "Potion" then
+	if not SettableFlags[Key] then
 		return
 	end
 	Self.Flags[Key] = Value == true
 end
+
+function Suite.RefreshSwitches(Self)
+	for Mode, Control in Self.Switches do
+		Control:Set(Self.Flags.Farm and Self.Mode == Mode, true)
+	end
+end
+
+
 
 function Suite.RefreshSwitches(Self)
 	for Mode, Control in Self.Switches do
@@ -6219,6 +6236,8 @@ function Suite.Tick(Self)
 	Self:RushWindowStep()
 	Self:ShopStep()
 	Self:PotionStep()
+	Self:ParryStep()
+
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -7421,6 +7440,10 @@ do
 		Controls.AutoAimRange = Slider(Combat, "Auto aim range (studs)", 10, 300, Suite.AutoAimRange, 5, function(Value)
 			Suite.AutoAimRange = Value
 		end)
+		Controls.AutoParry = Toggle(Combat, "Auto parry (spam parry)", Suite.Flags.AutoParry, function(Value)
+			Suite:Set("AutoParry", Value)
+		end)
+
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
 			Current = Suite.Slot,
