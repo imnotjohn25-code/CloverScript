@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.96",
+	Version = "2026-12-28.97",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6274,6 +6274,7 @@ end
 -- and the prompts you trigger. Play: repeats them with the same timing from the spot you start at,
 -- with Auto aim forced on so your skills hit the nearest enemy.
 Suite.MacroPath = "CloverAdventure/starless_macro.json"
+Suite.MacroLoop = true
 -- While recording or playing, the calls the game sends right after a prompt press are written to the debug log ("macro out: ...").
 Suite.MacroQuiet = {Damage = true, VFX = true, Familiar = true, ClientFX = true, Profile = true, Skill = true, Style = true, ManaArts = true}
 
@@ -6625,6 +6626,51 @@ function Suite.MacroPressPrompt(Self, Prompt)
 	Self:DebugLog(string.format("macro: %s triggered %d time(s) for this press", tostring(Prompt.ActionText), Count))
 end
 
+-- Resets everything for one pass of the macro, starting from where the character stands now.
+function Suite.MacroBegin(Self, Root, Data)
+	Self.MacroActList = Self:MacroCleanActs(Data)
+	Self.MacroOrigin = Root.Position
+	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
+	Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
+	Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt, Self.MacroSolvedList = false, false, nil, {}
+	Self.DgTurn = nil
+	Self.MacroPosIndex = 1
+	Self.MacroActIndex = 1
+	Self.MacroStart = os.clock()
+end
+
+-- Between two passes: wait until the character is back outside the dungeon, stand at the start spot again, then start over.
+function Suite.MacroLoopStep(Self, Root, Data)
+	local Loop = Self.MacroLooping
+	local Clock = os.clock()
+	if Player:GetAttribute("Warping") == true then
+		return
+	end
+	if Player:GetAttribute("Dungeon") ~= nil then
+		if Clock - Loop.Since > 25 then
+			Self:MacroStop("Stopped: you are still inside the dungeon when the macro ends. Record the way out (leave the dungeon) at the end of the run so it can repeat.", "warn")
+		end
+		return
+	end
+	Loop.OutsideAt = Loop.OutsideAt or Clock
+	if Clock - Loop.OutsideAt < 2.5 then
+		return
+	end
+	if not Loop.PlacedAt then
+		Loop.PlacedAt = Clock
+		Root.CFrame = Self.MacroHome
+		Root.AssemblyLinearVelocity = Vector3.zero
+		return
+	end
+	if Clock - Loop.PlacedAt < 1.5 then
+		return
+	end
+	Self.MacroLooping = nil
+	Self.MacroRuns += 1
+	Self:MacroBegin(Root, Data)
+	Self:MacroNote("Starting run " .. Self.MacroRuns .. ".")
+end
+
 function Suite.MacroPlay(Self, On)
 	if not On then
 		Self:MacroStop("Stopped.", "warn")
@@ -6657,14 +6703,10 @@ function Suite.MacroPlay(Self, On)
 		return false
 	end
 	pcall(Self.SpyHook, Self)
-	Self.MacroActList = Self:MacroCleanActs(Data)
-	Self.MacroOrigin = Root.Position
-	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
-	Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
-	Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt, Self.MacroSolvedList = false, false, nil, {}
-	Self.MacroPosIndex = 1
-	Self.MacroActIndex = 1
-	Self.MacroStart = os.clock()
+	Self.MacroHome = Root.CFrame
+	Self.MacroRuns = 1
+	Self.MacroLooping = nil
+	Self:MacroBegin(Root, Data)
 	Self.MacroPrevAim = Self.Flags.AutoAim
 	Self.Flags.AutoAim = true
 	Self.MacroPlaying = true
@@ -6684,6 +6726,7 @@ function Suite.MacroStop(Self, Reason, Level)
 		return
 	end
 	Self.MacroPlaying = false
+	Self.MacroLooping = nil
 	Self.MacroSolving = false
 	Self.DgTurn = nil
 	if Self.Motion then
@@ -6711,8 +6754,23 @@ function Suite.MacroPlayStep(Self)
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-	if not Data or not Root or not Humanoid or Humanoid.Health <= 0 then
+	if not Data then
+		Self:MacroStop("Stopped: the macro is missing.", "warn")
+		return
+	end
+	if not Root or not Humanoid or Humanoid.Health <= 0 then
+		if Self.MacroLoop then
+			-- Died: wait for the respawn, then start over from the door.
+			Self.MacroLooping = Self.MacroLooping or {Since = os.clock()}
+			Self.MacroSolving = false
+			Self.DgTurn = nil
+			return
+		end
 		Self:MacroStop("Stopped: the character died or is missing.", "warn")
+		return
+	end
+	if Self.MacroLooping then
+		Self:MacroLoopStep(Root, Data)
 		return
 	end
 	if Self.MacroSolving then
@@ -6817,6 +6875,11 @@ function Suite.MacroPlayStep(Self)
 		Self.MacroLastSet = Self.MacroOrigin + Where
 	end
 	if T > Data.Length + 0.5 then
+		if Self.MacroLoop then
+			Self.MacroLooping = {Since = Clock}
+			Self:DebugLog("macro: run " .. tostring(Self.MacroRuns) .. " finished, waiting to start the next one")
+			return
+		end
 		Self:MacroStop("Finished the run.")
 	end
 end
@@ -8326,6 +8389,9 @@ do
 			if not Suite:MacroPlay(Value) and Value then
 				Controls.MacroPlay:Set(false, true)
 			end
+		end)
+		Controls.MacroLoop = Toggle(Dungeon, "Repeat the macro until you turn Play macro off (needs the exit recorded at the end of the run)", Suite.MacroLoop, function(Value)
+			Suite.MacroLoop = Value
 		end)
 		Suite.MacroOnStop = function()
 			Controls.MacroPlay:Set(false, true)
