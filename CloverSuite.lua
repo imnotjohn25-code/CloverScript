@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.86.5",
+	Version = "2026-12-15.87",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -1192,6 +1192,8 @@ function Suite.ResolveDescriptor(Self, Descriptor)
 	end
 	return nil
 end
+
+
 
 -- Where to press a skill on screen: a learned button, or an auto-detected one.
 function Suite.SkillTarget(Self, Key, Slot)
@@ -6451,6 +6453,7 @@ function Suite.MacroPlay(Self, On)
 		return false
 	end
 	Self.MacroOrigin = Root.Position
+	Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt, Self.MacroSolvedList = false, false, nil, {}
 	Self.MacroPosIndex = 1
 	Self.MacroActIndex = 1
 	Self.MacroStart = os.clock()
@@ -6473,6 +6476,11 @@ function Suite.MacroStop(Self, Reason, Level)
 		return
 	end
 	Self.MacroPlaying = false
+	Self.MacroSolving = false
+	Self.DgTurn = nil
+	if Self.Motion then
+		Self:StopMotion(true)
+	end
 	if Self.MacroBeat then
 		Self.MacroBeat:Disconnect()
 		Self.MacroBeat = nil
@@ -6497,6 +6505,23 @@ function Suite.MacroPlayStep(Self)
 	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
 	if not Data or not Root or not Humanoid or Humanoid.Health <= 0 then
 		Self:MacroStop("Stopped: the character died or is missing.", "warn")
+		return
+	end
+	if Self.MacroSolving then
+		-- Mirror room: the solution is different every run, so the macro pauses and the Auto Dungeon mirror
+		-- solver turns the mirrors until the game says "solved", then the macro continues.
+		if Self.DgTurn then
+			Self.MacroSolveStarted = true
+			Self:DgTurnStep(Root)
+		end
+		if Self.MacroSolveStarted and not Self.DgTurn then
+			Self.MacroStart += os.clock() - (Self.MacroFrozenAt or os.clock())
+			Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt = false, false, nil
+			if Self.Motion then
+				Self:StopMotion(true)
+			end
+			Self:DebugLog("macro: mirrors done, continuing")
+		end
 		return
 	end
 	local T = os.clock() - Self.MacroStart
@@ -6558,31 +6583,70 @@ function Suite.MacroAct(Self, Act)
 		end
 	elseif Kind == "r" then
 		local Expected = Self.MacroOrigin + Vector3.new(Act[6], Act[7], Act[8])
-		for Try = 1, 8 do
-			if not Self.MacroPlaying then
+		local Turning = string.lower(tostring(Act[3])) == "turn"
+		if Turning then
+			if Self.MacroSolving then
 				return
 			end
-			local Best, BestDistance
-			for Index, Object in workspace:GetDescendants() do
-				if Object:IsA("ProximityPrompt") and Object.Enabled and Object.ActionText == Act[3] and Object.ObjectText == Act[4] then
-					local Position = PromptPosition(Object)
-					if Position then
-						local Distance = (Position - Expected).Magnitude
-						if Distance < 40 and (not BestDistance or Distance < BestDistance) then
-							Best, BestDistance = Object, Distance
-						end
+			for Index, Anchor in Self.MacroSolvedList do
+				if (Anchor - Expected).Magnitude < 70 and math.abs(Anchor.Y - Expected.Y) < 10 then
+					return
+				end
+			end
+			Self.MacroSolving = true
+			Self.MacroFrozenAt = os.clock()
+		end
+		local Best = Self:MacroFindPrompt(Act, Expected)
+		if Turning then
+			local Character = Player.Character
+			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+			if Best and Root and Self.MacroPlaying then
+				Self.DgUsed = Self.DgUsed or {}
+				Self.DgSeen = Self.DgSeen or {}
+				local Anchor = PromptPosition(Best) or Expected
+				table.insert(Self.MacroSolvedList, Anchor)
+				Self:DebugLog("macro: mirror room, pausing the macro to solve the mirrors")
+				Self:DgStartTurn(Root, Best)
+			else
+				Self.MacroStart += os.clock() - (Self.MacroFrozenAt or os.clock())
+				Self.MacroSolving, Self.MacroFrozenAt = false, nil
+				Self:DebugLog("macro: mirror prompt not found near the recorded spot")
+			end
+			return
+		end
+		if Best then
+			FirePrompt(Best)
+			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " pressed")
+		else
+			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
+		end
+	end
+end
+
+-- Finds the prompt that matches a recorded one (same text, nearest to the recorded spot). Retries for 4 seconds.
+function Suite.MacroFindPrompt(Self, Act, Expected)
+	for Try = 1, 8 do
+		if not Self.MacroPlaying then
+			return nil
+		end
+		local Best, BestDistance
+		for Index, Object in workspace:GetDescendants() do
+			if Object:IsA("ProximityPrompt") and Object.Enabled and Object.ActionText == Act[3] and Object.ObjectText == Act[4] then
+				local Position = PromptPosition(Object)
+				if Position then
+					local Distance = (Position - Expected).Magnitude
+					if Distance < 40 and (not BestDistance or Distance < BestDistance) then
+						Best, BestDistance = Object, Distance
 					end
 				end
 			end
-			if Best then
-				FirePrompt(Best)
-				Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " pressed")
-				return
-			end
-			task.wait(0.5)
 		end
-		Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
+		if Best then
+			return Best
+		end
+		task.wait(0.5)
 	end
+	return nil
 end
 
 function Suite.Tick(Self)
