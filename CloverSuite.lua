@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.92",
+	Version = "2026-12-28.93",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -2191,8 +2191,21 @@ function Suite.SpyHook(Self)
 			local Current = Environment.CloverSuite
 			if Current and (Current.Spying or (Current.MacroWatchUntil and os.clock() < Current.MacroWatchUntil)) and (Method == "FireServer" or Method == "InvokeServer") then
 				local Args = table.pack(...)
+				local Drop = false
 				pcall(function()
 					if typeof(Object) == "Instance" and Object.Parent and Object.Parent.Name == "Remotes" then
+						-- Macro mirror presses: the game sometimes sends the same call twice for one replayed press (the mirror
+						-- turned twice). Only the first call after the press goes through, identical repeats are dropped.
+						if Method == "FireServer" and Current.MacroDedupe and os.clock() < Current.MacroDedupe and not Current.MacroQuiet[Object.Name] then
+							local Key = Object.Name .. "|" .. Current:SerializeArgs(table.unpack(Args, 1, Args.n))
+							local Press = Current.MacroPress
+							if not Press then
+								Current.MacroPress = {Key = Key, At = os.clock()}
+							elseif Press.Key == Key and os.clock() - Press.At < 0.6 then
+								Drop = true
+								Current:DebugLog("macro: dropped a double press of " .. Object.Name)
+							end
+						end
 						if Current.Spying and Current.SpySet[Object.Name] then
 							Current:SpyAdd("-> " .. Object.Name .. ":" .. Method .. "  " .. Current:SerializeArgs(table.unpack(Args, 1, Args.n)))
 						elseif Current.MacroWatchUntil and os.clock() < Current.MacroWatchUntil and not Current.MacroQuiet[Object.Name] then
@@ -2200,6 +2213,9 @@ function Suite.SpyHook(Self)
 						end
 					end
 				end)
+			end
+			if Drop then
+				return nil
 			end
 			return Old(Object, ...)
 		end))
@@ -6752,6 +6768,10 @@ function Suite.MacroAct(Self, Act)
 		end
 		if Best then
 			Self.MacroWatchUntil = os.clock() + 3
+			if string.lower(tostring(Act[3])) == "turn" then
+				Self.MacroPress = nil
+				Self.MacroDedupe = os.clock() + 0.6
+			end
 			FirePrompt(Best)
 			if string.lower(tostring(Act[3])) == "turn" then
 				-- Remember the mirror presses, so a mirror room that did not solve can be fixed afterwards.
