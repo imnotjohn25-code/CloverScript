@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.97",
+	Version = "2026-12-29.98",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5860,6 +5860,28 @@ function Suite.ParryStep(Self)
 	pcall(Remote.FireServer, Remote, "parry")
 end
 
+-- Walk speed: keeps your walk speed at the slider value while the toggle is on, and puts it back when you turn it off.
+Suite.SpeedOn = false
+Suite.SpeedValue = 32
+function Suite.SpeedStep(Self)
+	local Character = Player.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid then
+		return
+	end
+	if Self.SpeedOn and not Self.Dead then
+		if not Self.SpeedBase then
+			Self.SpeedBase = Humanoid.WalkSpeed
+		end
+		if Humanoid.WalkSpeed ~= Self.SpeedValue then
+			Humanoid.WalkSpeed = Self.SpeedValue
+		end
+	elseif Self.SpeedBase then
+		Humanoid.WalkSpeed = Self.SpeedBase
+		Self.SpeedBase = nil
+	end
+end
+
 function Suite.PotionStep(Self)
 	if Self.Dead or not Self.Flags.Potion then
 		Self.PotionActive = false
@@ -7044,6 +7066,7 @@ function Suite.Tick(Self)
 	Self:ShopStep()
 	Self:PotionStep()
 	Self:ParryStep()
+	Self:SpeedStep()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -8248,6 +8271,12 @@ do
 		end)
 		Controls.AutoParry = Toggle(Combat, "Auto parry (spams the parry button)", Suite.ParryOn, function(Value)
 			Suite.ParryOn = Value
+		end)
+		Controls.WalkSpeed = Toggle(Combat, "Walk speed (turn on to use the slider)", Suite.SpeedOn, function(Value)
+			Suite.SpeedOn = Value
+		end)
+		Controls.WalkSpeedValue = Slider(Combat, "Walk speed", 16, 150, Suite.SpeedValue, 1, function(Value)
+			Suite.SpeedValue = Value
 		end)
 		Controls.Slot = Dropdown(Combat, "Attack slot", {
 			Placeholder = "Attack slot",
