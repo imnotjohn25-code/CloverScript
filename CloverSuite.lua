@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.88",
+	Version = "2026-12-28.92",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,24 +759,6 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
-local function FindNearestPlayerAim(Self, RootPosition, Radius)
-	local BestPos, BestDist
-	for _, OtherPlayer in Players:GetPlayers() do
-		if OtherPlayer ~= Player then
-			local Character = OtherPlayer.Character
-			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
-				local Distance = (Root.Position - RootPosition).Magnitude
-				if Distance <= Radius and (not BestDist or Distance < BestDist) then
-					BestDist = Distance
-					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-				end
-			end
-		end
-	end
-	return BestPos
-end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -866,10 +848,6 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
-				end
-				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
 				end
 			end
 		end
@@ -2211,11 +2189,15 @@ function Suite.SpyHook(Self)
 		Old = hookmetamethod(game, "__namecall", Wrap(function(Object, ...)
 			local Method = getnamecallmethod()
 			local Current = Environment.CloverSuite
-			if Current and Current.Spying and (Method == "FireServer" or Method == "InvokeServer") then
+			if Current and (Current.Spying or (Current.MacroWatchUntil and os.clock() < Current.MacroWatchUntil)) and (Method == "FireServer" or Method == "InvokeServer") then
 				local Args = table.pack(...)
 				pcall(function()
-					if typeof(Object) == "Instance" and Current.SpySet[Object.Name] and Object.Parent and Object.Parent.Name == "Remotes" then
-						Current:SpyAdd("-> " .. Object.Name .. ":" .. Method .. "  " .. Current:SerializeArgs(table.unpack(Args, 1, Args.n)))
+					if typeof(Object) == "Instance" and Object.Parent and Object.Parent.Name == "Remotes" then
+						if Current.Spying and Current.SpySet[Object.Name] then
+							Current:SpyAdd("-> " .. Object.Name .. ":" .. Method .. "  " .. Current:SerializeArgs(table.unpack(Args, 1, Args.n)))
+						elseif Current.MacroWatchUntil and os.clock() < Current.MacroWatchUntil and not Current.MacroQuiet[Object.Name] then
+							Current:DebugLog("macro out: " .. Object.Name .. ":" .. Method .. "  " .. Current:SerializeArgs(table.unpack(Args, 1, Args.n)))
+						end
 					end
 				end)
 			end
@@ -3462,7 +3444,7 @@ function Suite.ConfigSnapshot(Self)
 		SkillCooldown = Self.SkillCooldown,
 		SkillInterval = Self.SkillInterval,
 		WatchTimeout = Self.WatchTimeout,
-		TravelSpeed = Self.TravelSpeed,        
+		TravelSpeed = Self.TravelSpeed,
 		SkillInput = Self.SkillInput,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
@@ -6276,6 +6258,8 @@ end
 -- and the prompts you trigger. Play: repeats them with the same timing from the spot you start at,
 -- with Auto aim forced on so your skills hit the nearest enemy.
 Suite.MacroPath = "CloverAdventure/starless_macro.json"
+-- While recording or playing, the calls the game sends right after a prompt press are written to the debug log ("macro out: ...").
+Suite.MacroQuiet = {Damage = true, VFX = true, Familiar = true, ClientFX = true, Profile = true, Skill = true, Style = true, ManaArts = true}
 
 function Suite.MacroNote(Self, Text, Level)
 	Self:Notify("Macro", Text, 7, Level or "success")
@@ -6375,8 +6359,13 @@ function Suite.MacroRecord(Self, On)
 		Self:MacroRecordInput(Input)
 	end)
 	Rec.Prompt = ProximityPromptService.PromptTriggered:Connect(function(Prompt)
+		Self.MacroWatchUntil = os.clock() + 3
 		Self:MacroRecordPrompt(Prompt)
 	end)
+	pcall(Self.SpyHook, Self)
+	table.insert(Self.Connections, ProximityPromptService.PromptButtonHoldBegan:Connect(function()
+		Self.MacroWatchUntil = os.clock() + 3
+	end))
 	table.insert(Self.Connections, Rec.Beat)
 	table.insert(Self.Connections, Rec.Input)
 	table.insert(Self.Connections, Rec.Prompt)
@@ -6541,6 +6530,7 @@ function Suite.MacroPlay(Self, On)
 		Self:MacroNote("No character yet.", "warn")
 		return false
 	end
+	pcall(Self.SpyHook, Self)
 	Self.MacroOrigin = Root.Position
 	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
 	Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
@@ -6761,6 +6751,7 @@ function Suite.MacroAct(Self, Act)
 			return
 		end
 		if Best then
+			Self.MacroWatchUntil = os.clock() + 3
 			FirePrompt(Best)
 			if string.lower(tostring(Act[3])) == "turn" then
 				-- Remember the mirror presses, so a mirror room that did not solve can be fixed afterwards.
