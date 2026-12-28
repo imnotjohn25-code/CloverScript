@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.86",
+	Version = "2026-12-15.87",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4987,7 +4987,203 @@ Suite.DgWaypoints = {
 local DgSkipWords = {"talk", "hint", "shop", "trade", "bye", "reset", "restart", "abandon", "give up"}
 local DgLeaveWords = {"leave", "exit", "surface", "return", "outside"}
 
+Suite.DgTape = Suite.DgTape or {}
+Suite.DgRecording = false
+Suite.DgReplaying = false
+
+local function DgAnchor(Self)
+	local Root = Self.Root
+	if not Root or not Root.Parent then
+		return nil
+	end
+	local Origin = Self.DgOrigin or Vector3.new(-40000, 1200, 40000)
+	return Root.Position - Origin, Origin
+end
+
+function Suite.DgRecordStep(Self, Kind, Payload)
+	if not Self.DgRecording then
+		return
+	end
+	local Rel, Origin = DgAnchor(Self)
+	if not Rel then
+		return
+	end
+	local Now = os.clock()
+	local Prev = Self.DgLastRecAt or Now
+	Self.DgLastRecAt = Now
+	table.insert(Self.DgTape, {
+		dt = math.clamp(Now - Prev, 0, 15),
+		storey = (Self.DgState and Self.DgState.storey) or 1,
+		rel = {Rel.X, Rel.Y, Rel.Z},
+		origin = {Origin.X, Origin.Y, Origin.Z},
+		kind = Kind,
+		payload = Payload,
+	})
+end
+
+function Suite.DgToggleRecord(Self)
+	if Self.DgRecording then
+		Self.DgRecording = false
+		Self:DebugLog("dg tape: stopped (" .. tostring(#Self.DgTape) .. " steps)")
+		return
+	end
+	Self.DgTape = {}
+	Self.DgLastRecAt = os.clock()
+	Self.DgRecording = true
+	Self:DebugLog("dg tape: recording started")
+end
+
+function Suite.DgReplayOnce(Self)
+    Suite.Connections = Suite.Connections or {}
+local ProximityPromptService = game:GetService("ProximityPromptService")
+table.insert(Suite.Connections, ProximityPromptService.PromptTriggered:Connect(function(Prompt)
+	if Suite.DgRecording then
+		Suite:DgRecordStep("prompt", {Name = Prompt.Name, ActionText = Prompt.ActionText})
+	end
+end))
+
+	if Self.DgReplaying or #Self.DgTape == 0 then
+		return
+	end
+	Self.DgReplaying = true
+	task.spawn(function()
+		for i, Step in ipairs(Self.DgTape) do
+			if not Self.DgReplaying or Self.Dead then
+				break
+			end
+			while Player:GetAttribute("Warping") == true or Player:GetAttribute("WarpQuick") == true do
+				task.wait(0.25)
+			end
+			task.wait(math.min(Step.dt or 0.5, 4))
+
+			local Root = Self.Root
+			if Root and Root.Parent and Step.rel then
+				local Origin = Self.DgOrigin
+					or (Step.origin and Vector3.new(Step.origin[1], Step.origin[2], Step.origin[3]))
+					or Vector3.new(-40000, 1200, 40000)
+				local TargetPos = Origin + Vector3.new(Step.rel[1], Step.rel[2], Step.rel[3])
+				if type(Self.MoveTo) == "function" then
+					Self:MoveTo(TargetPos)
+				elseif type(Self.TweenTo) == "function" then
+					Self:TweenTo(TargetPos)
+				end
+			end
+
+			if Step.kind == "prompt" and type(Self.TriggerNearestPrompt) == "function" then
+				Self:TriggerNearestPrompt()
+			end
+			Self:DebugLog("dg tape: step " .. i .. "/" .. #Self.DgTape .. " (" .. tostring(Step.kind) .. ")")
+		end
+		Self.DgReplaying = false
+	end)
+end
+
+
 function Suite.HookDungeon(Self)
+    function Suite.HookDungeon(Self)
+	if Self.DgHooked then
+		return
+	end
+	local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local Remote = Remotes and Remotes:FindFirstChild("DungeonV2", true)
+	if not Remote or not Remote:IsA("RemoteEvent") then
+		return
+	end
+	Self.DgHooked = true
+	Self.DgRemote = Remote
+	table.insert(Self.Connections, Remote.OnClientEvent:Connect(function(Kind, A, B, C)
+		if Self.Dead then
+			return
+		end
+		local Now = os.clock()
+		if Kind == "state" then
+			Self.DgState = type(A) == "table" and A or nil
+			if Self.DgState then
+				if type(A.goal) == "string" and A.goal ~= Self.DgGoalText then
+					Self.DgGoalText = A.goal
+					Self:DebugLog("dungeon goal: " .. A.goal)
+				end
+				if type(A.aim) == "string" and A.aim ~= Self.DgAimText then
+					Self.DgAimText = A.aim
+					Self:DebugLog("dungeon aim: " .. A.aim)
+				end
+				if type(A.tool) == "table" then
+					local Seen = tostring(A.tool.id) .. "/" .. tostring(A.tool.target)
+					if Seen ~= Self.DgToolText then
+						Self.DgToolText = Seen
+						local Fields = {}
+						for Key, Value in pairs(A.tool) do
+							if type(Value) ~= "table" then
+								table.insert(Fields, tostring(Key) .. "=" .. string.sub(tostring(Value), 1, 40))
+							end
+						end
+						Self:DebugLog("dungeon tool: " .. Seen .. " | " .. table.concat(Fields, ", "))
+					end
+				end
+			else
+				Self.DgGoalText = nil
+				Self.DgAimText = nil
+				Self.DgToolText = nil
+			end
+		elseif Kind == "map" and type(A) == "table" then
+			local Next = A.next
+			if type(Next) == "table" and type(Next.x) == "number" and type(Next.z) == "number" then
+				Self.DgNext = {Room = Next.room, Thing = Next.thing, Storey = Next.storey, Text = Next.text, X = Next.x, Z = Next.z}
+				Self.DgNextBlocked = 0
+				Self.DgAllowRead = false
+				Self.DgNearSince = nil
+				Self:DebugLog(string.format("dungeon next: room=%s thing=%s storey=%s x=%s z=%s | %s", tostring(Next.room), tostring(Next.thing), tostring(Next.storey), tostring(Next.x), tostring(Next.z), tostring(Next.text)))
+			else
+				Self.DgNext = nil
+				Self:DebugLog("dungeon next: none")
+			end
+		elseif Kind == "read" then
+			Self:DebugLog("dungeon read: " .. tostring(A) .. " | " .. tostring(B))
+		elseif Kind == "open" and type(A) == "table" then
+			Self.DgResultAt = nil
+			Self.DgClearedAt = nil
+			Self.DgChestAt = nil
+			Self.DgExitLight = false
+			if typeof(A.origin) == "Vector3" then
+				Self.DgOrigin = A.origin
+			end
+			if typeof(A.back) == "Vector3" and typeof(Self.DgDoorSpot) ~= "Vector3" then
+				Self.DgDoorSpot = A.back
+			end
+			Self:DebugLog("dungeon: opened " .. tostring(A.run))
+		elseif Kind == "result" then
+			Self.DgResultAt = Now
+			Self:DebugLog("dungeon: boss result received")
+		elseif Kind == "fx" then
+			if A == "solved" then
+				Self.DgSolvedAt = Now
+			elseif A == "lanternOut" then
+				Self.DgLanternOutAt = Now
+				Self:DebugLog("dungeon: the lantern went out")
+			elseif A == "starwellRise" then
+				Self.DgClearedAt = Now
+				if type(C) == "table" and type(C.rooms) == "table" then
+					Self.DgRooms = C.rooms
+				end
+				Self:DebugLog("dungeon: starwell cleared")
+			elseif A == "reactor" and type(C) == "table" and C.id == "exitLight" then
+				Self.DgExitLight = (C.pose == "on")
+			elseif A == "chest" and type(C) == "table" and C.id == "bossChest" then
+				Self.DgChestAt = Now
+				Self.DgChestPos = typeof(B) == "Vector3" and B or Self.DgChestPos
+			end
+		elseif Kind == "offer" then
+			Self.DgOfferAt = Now
+			Self:DebugLog("dungeon: the game offered a saved run")
+		elseif Kind == "note" and type(A) == "string" then
+			if string.find(A, "ward throws you back", 1, true) then
+				Self.DgWardAt = Now
+			end
+			Self:DebugLog("dungeon note: " .. string.sub(A, 1, 80))
+		end
+	end))
+end
+
 	if Self.DgHooked then
 		return
 	end
@@ -5890,6 +6086,15 @@ function Suite.PotionStep(Self)
 		Self:DebugLog("potion: sent UsePotion, health " .. string.format("%.0f%%", Ratio * 100))
 	end
 end
+
+	if not Self.DgUsed then
+		Self:DungeonReset()
+	end
+	if Player:GetAttribute("Warping") == true or Player:GetAttribute("WarpQuick") == true then
+		Self.Status = "Auto Dungeon: warping"
+		return nil
+	end
+	
 
 function Suite.DungeonTick(Self, Profile, AttackProfile)
 	Self.PendingQuest = nil
