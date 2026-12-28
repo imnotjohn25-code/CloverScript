@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.88",
+	Version = "2026-12-28.89",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6689,7 +6689,7 @@ function Suite.MacroAct(Self, Act)
 		end
 	elseif Kind == "r" then
 		local Expected = Self.MacroOrigin + Vector3.new(Act[6], Act[7], Act[8])
-		local Turning = string.lower(tostring(Act[3])) == "turn"
+		local Turning = Self.MacroSolveMirrors == true and string.lower(tostring(Act[3])) == "turn"
 		if Turning then
 			if Self.MacroSolving then
 				return
@@ -6731,26 +6731,42 @@ end
 
 -- Finds the prompt that matches a recorded one (same text, nearest to the recorded spot). Retries for 4 seconds.
 function Suite.MacroFindPrompt(Self, Act, Expected)
+	local Near = {}
 	for Try = 1, 8 do
 		if not Self.MacroPlaying then
 			return nil
 		end
-		local Best, BestDistance
+		local Best, BestDistance, Loose, LooseDistance
+		table.clear(Near)
 		for Index, Object in workspace:GetDescendants() do
-			if Object:IsA("ProximityPrompt") and Object.Enabled and Object.ActionText == Act[3] and Object.ObjectText == Act[4] then
+			if Object:IsA("ProximityPrompt") then
 				local Position = PromptPosition(Object)
 				if Position then
 					local Distance = (Position - Expected).Magnitude
-					if Distance < 40 and (not BestDistance or Distance < BestDistance) then
-						Best, BestDistance = Object, Distance
+					if Distance < 80 then
+						table.insert(Near, {Object, Distance})
+					end
+					if Object.Enabled and Object.ActionText == Act[3] then
+						if Object.ObjectText == Act[4] and Distance < 40 and (not BestDistance or Distance < BestDistance) then
+							Best, BestDistance = Object, Distance
+						elseif Distance < 60 and (not LooseDistance or Distance < LooseDistance) then
+							Loose, LooseDistance = Object, Distance
+						end
 					end
 				end
 			end
 		end
-		if Best then
-			return Best
+		if Best or Loose then
+			return Best or Loose
 		end
 		task.wait(0.5)
+	end
+	table.sort(Near, function(A, B)
+		return A[2] < B[2]
+	end)
+	for Index = 1, math.min(4, #Near) do
+		local Object, Distance = Near[Index][1], Near[Index][2]
+		Self:DebugLog(string.format("macro: near the %s spot: %s | %s | enabled=%s | %.0f studs", tostring(Act[3]), tostring(Object.ActionText), tostring(Object.ObjectText), tostring(Object.Enabled), Distance))
 	end
 	return nil
 end
