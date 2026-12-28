@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.91",
+	Version = "2026-12-15.88",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,6 +759,24 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
+local function FindNearestPlayerAim(Self, RootPosition, Radius)
+	local BestPos, BestDist
+	for _, OtherPlayer in Players:GetPlayers() do
+		if OtherPlayer ~= Player then
+			local Character = OtherPlayer.Character
+			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
+				local Distance = (Root.Position - RootPosition).Magnitude
+				if Distance <= Radius and (not BestDist or Distance < BestDist) then
+					BestDist = Distance
+					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
+				end
+			end
+		end
+	end
+	return BestPos
+end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -848,6 +866,10 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
+				end
+				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
+				if PlayerAim then
+					return PlayerAim
 				end
 			end
 		end
