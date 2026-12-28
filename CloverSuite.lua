@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.93",
+	Version = "2026-12-28.94",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6493,7 +6493,7 @@ function Suite.MacroRecordInput(Self, Input)
 					local Camera = workspace.CurrentCamera
 					local View = Camera and Camera.ViewportSize or Vector2.new(1, 1)
 					local Inset = GuiService:GetGuiInset()
-					table.insert(Rec.Acts, {R(Now), "t", R((Position.X + Inset.X) / math.max(1, View.X)), R((Position.Y + Inset.Y) / math.max(1, View.Y)), Path})
+					table.insert(Rec.Acts, {R(Now), "t", R((Position.X + Inset.X) / math.max(1, View.X)), R((Position.Y + Inset.Y) / math.max(1, View.Y)), Path, string.sub(tostring(ButtonLabel(Object) or ""), 1, 40)})
 				end
 				break
 			end
@@ -6513,6 +6513,42 @@ function Suite.MacroRecordPrompt(Self, Prompt)
 	local Rel = Position - Rec.Origin
 	Self:DebugLog(string.format("macro rec: prompt %s on %s", tostring(Prompt.ActionText), tostring(Prompt.Parent and Prompt.Parent.Name)))
 	table.insert(Rec.Acts, {R(os.clock() - Rec.Start), "r", Prompt.ActionText, Prompt.ObjectText, Prompt.Parent and Prompt.Parent.Name or "", R(Rel.X), R(Rel.Y), R(Rel.Z)})
+end
+
+-- Pressing a prompt on a phone means tapping its on-screen button, so the recording has BOTH the tap and the prompt
+-- press. Replaying both turns a mirror twice. Drop the tap when a prompt press follows it within 1.6 seconds
+-- (and the button is the prompt's own: same label as the prompt text, "prompt" in its path, or unknown for old macros).
+function Suite.MacroCleanActs(Self, Data)
+	local Clean, Skipped = {}, 0
+	local Acts = Data.Acts
+	for Index, Act in Acts do
+		local Skip = false
+		if Act[2] == "t" then
+			local Label = Act[6]
+			local PathText = type(Act[5]) == "table" and string.lower(table.concat(Act[5], "/")) or ""
+			for Next = Index + 1, #Acts do
+				local Other = Acts[Next]
+				if Other[1] - Act[1] > 1.6 then
+					break
+				end
+				if Other[2] == "r" then
+					if Label == nil or string.find(PathText, "prompt", 1, true) or string.lower(tostring(Label)) == string.lower(tostring(Other[3])) then
+						Skip = true
+					end
+					break
+				end
+			end
+		end
+		if Skip then
+			Skipped += 1
+		else
+			table.insert(Clean, Act)
+		end
+	end
+	if Skipped > 0 then
+		Self:DebugLog("macro: left out " .. Skipped .. " button tap(s) that only pressed a prompt (the prompt press itself is replayed)")
+	end
+	return Clean
 end
 
 function Suite.MacroPlay(Self, On)
@@ -6547,6 +6583,7 @@ function Suite.MacroPlay(Self, On)
 		return false
 	end
 	pcall(Self.SpyHook, Self)
+	Self.MacroActList = Self:MacroCleanActs(Data)
 	Self.MacroOrigin = Root.Position
 	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
 	Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
@@ -6667,7 +6704,7 @@ function Suite.MacroPlayStep(Self)
 	if Waiting then
 		T = Marker
 	end
-	local Acts = Data.Acts
+	local Acts = Self.MacroActList or Data.Acts
 	while Acts[Self.MacroActIndex] and Acts[Self.MacroActIndex][1] <= T do
 		local Act = Acts[Self.MacroActIndex]
 		Self.MacroActIndex += 1
