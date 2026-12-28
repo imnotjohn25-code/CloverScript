@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.87",
+	Version = "2026-12-28.88",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,24 +759,6 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
-local function FindNearestPlayerAim(Self, RootPosition, Radius)
-	local BestPos, BestDist
-	for _, OtherPlayer in Players:GetPlayers() do
-		if OtherPlayer ~= Player then
-			local Character = OtherPlayer.Character
-			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
-				local Distance = (Root.Position - RootPosition).Magnitude
-				if Distance <= Radius and (not BestDist or Distance < BestDist) then
-					BestDist = Distance
-					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-				end
-			end
-		end
-	end
-	return BestPos
-end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -866,10 +848,6 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
-				end
-				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
 				end
 			end
 		end
@@ -1192,8 +1170,6 @@ function Suite.ResolveDescriptor(Self, Descriptor)
 	end
 	return nil
 end
-
-
 
 -- Where to press a skill on screen: a learned button, or an auto-detected one.
 function Suite.SkillTarget(Self, Key, Slot)
@@ -5305,6 +5281,68 @@ function Suite.DgTurnStep(Self, Root)
 	Turn.Next = Now + 0.7
 end
 
+-- Same as the Auto Dungeon mirror solver (DgTurnStep) but it moves by direct placement, so it works without Auto Farm.
+function Suite.MacroSolveStep(Self, Root)
+	local Turn = Self.DgTurn
+	local Now = os.clock()
+	if (Self.DgSolvedAt or 0) > Turn.Started then
+		Self:DebugLog("macro: mirrors solved after " .. Turn.Step .. " steps")
+		for Index, Prompt in Turn.Group do
+			Self.DgUsed[Prompt] = Now + 300
+		end
+		Self.DgActions += 1
+		Self.DgTurn = nil
+		return
+	end
+	if Turn.Step > Turn.MaxSteps then
+		Self:DebugLog("macro: mirrors not solved, giving up")
+		for Index, Prompt in Turn.Group do
+			Self.DgUsed[Prompt] = Now + 300
+		end
+		Self.DgTurn = nil
+		return
+	end
+	if Now < Turn.Next then
+		Self.Status = "Macro: turning the mirrors (" .. Turn.Step .. ")"
+		return
+	end
+	if #Turn.Queue == 0 then
+		if Now - Turn.LastPress < 1.3 and Turn.Step > 0 then
+			return
+		end
+		local N = Turn.Step
+		local Index = 1
+		table.insert(Turn.Queue, Turn.Group[1])
+		local M = N + 1
+		while M % 4 == 0 and Index < #Turn.Group do
+			Index += 1
+			table.insert(Turn.Queue, Turn.Group[Index])
+			M = M // 4
+		end
+		Turn.Step += 1
+	end
+	local Prompt = Turn.Queue[1]
+	if not Prompt or not Prompt.Parent then
+		table.remove(Turn.Queue, 1)
+		return
+	end
+	local At = PromptPosition(Prompt)
+	if not At then
+		table.remove(Turn.Queue, 1)
+		return
+	end
+	if (At - Root.Position).Magnitude > 6 then
+		-- Direct placement: Travel needs Auto Farm to be on, and the macro runs without it.
+		Root.CFrame = CFrame.new(At + Vector3.new(0, 3, 0)) * Root.CFrame.Rotation
+		Root.AssemblyLinearVelocity = Vector3.zero
+		return
+	end
+	FirePrompt(Prompt)
+	table.remove(Turn.Queue, 1)
+	Turn.LastPress = Now
+	Turn.Next = Now + 0.7
+end
+
 function Suite.DgStartTurn(Self, Root, Prompt)
 	local At = PromptPosition(Prompt)
 	local Group = {}
@@ -6289,7 +6327,7 @@ function Suite.MacroRecord(Self, On)
 			Self:MacroNote("Nothing recorded (no movement).", "warn")
 			return true
 		end
-		local Saved = Self:MacroSave({Version = 1, Length = math.floor(Length * 100 + 0.5) / 100, Pos = Rec.Pos, Acts = Rec.Acts})
+		local Saved = Self:MacroSave({Version = 1, Length = math.floor(Length * 100 + 0.5) / 100, Pos = Rec.Pos, Acts = Rec.Acts, Warps = Rec.Warps})
 		Self:MacroNote(string.format("Saved %d:%02d, %d path points, %d key/button/prompt steps.%s", math.floor(Length / 60), math.floor(Length % 60), #Rec.Pos, #Rec.Acts, Saved and "" or " (kept in memory only, no file access)"))
 		return true
 	end
@@ -6306,7 +6344,7 @@ function Suite.MacroRecord(Self, On)
 		Self:MacroNote("No character yet.", "warn")
 		return false
 	end
-	local Rec = {Start = os.clock(), Origin = Root.Position, Pos = {}, Acts = {}, LastTime = -1}
+	local Rec = {Start = os.clock(), Origin = Root.Position, Pos = {}, Acts = {}, Warps = {}, LastTime = -1}
 	Self.MacroRec = Rec
 	Rec.Beat = RunService.Heartbeat:Connect(function()
 		Self:MacroRecordStep()
@@ -6332,13 +6370,37 @@ function Suite.MacroRecordStep(Self)
 	if not Rec then
 		return
 	end
-	local Now = os.clock() - Rec.Start
-	if Now - Rec.LastTime < 0.2 then
-		return
-	end
+	local Clock = os.clock()
+	local Now = Clock - Rec.Start
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	if not Root then
+		return
+	end
+	-- The dungeon is a different place every run (the game warps you to a new spot), so every time the game moves
+	-- you far away the recording starts a new segment: later steps are saved relative to the new spot.
+	if Player:GetAttribute("Warping") == true then
+		Rec.WasWarping = true
+		Rec.LastWorld = Root.Position
+		return
+	end
+	if Rec.WasWarping then
+		Rec.WasWarping = false
+		Rec.RebaseAt = Clock + 0.4
+	elseif Rec.LastWorld and not Rec.RebaseAt and (Root.Position - Rec.LastWorld).Magnitude > 60 then
+		Rec.RebaseAt = Clock + 0.4
+	end
+	Rec.LastWorld = Root.Position
+	if Rec.RebaseAt then
+		if Clock < Rec.RebaseAt then
+			return
+		end
+		Rec.RebaseAt = nil
+		Rec.Origin = Root.Position
+		table.insert(Rec.Warps, math.floor(Now * 100 + 0.5) / 100)
+		Rec.LastPos, Rec.LastTime = nil, -1
+	end
+	if Now - Rec.LastTime < 0.2 then
 		return
 	end
 	local Rel = Root.Position - Rec.Origin
@@ -6446,6 +6508,10 @@ function Suite.MacroPlay(Self, On)
 		Self:MacroNote("No macro saved yet. Record one first.", "warn")
 		return false
 	end
+	if type(Data.Warps) ~= "table" then
+		Self:MacroNote("This macro was recorded with an older version (it cannot follow the dungeon warp). Record it again.", "warn")
+		return false
+	end
 	local Character = Player.Character
 	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
 	if not Root then
@@ -6453,6 +6519,7 @@ function Suite.MacroPlay(Self, On)
 		return false
 	end
 	Self.MacroOrigin = Root.Position
+	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
 	Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt, Self.MacroSolvedList = false, false, nil, {}
 	Self.MacroPosIndex = 1
 	Self.MacroActIndex = 1
@@ -6512,11 +6579,12 @@ function Suite.MacroPlayStep(Self)
 		-- solver turns the mirrors until the game says "solved", then the macro continues.
 		if Self.DgTurn then
 			Self.MacroSolveStarted = true
-			Self:DgTurnStep(Root)
+			Self:MacroSolveStep(Root)
 		end
 		if Self.MacroSolveStarted and not Self.DgTurn then
 			Self.MacroStart += os.clock() - (Self.MacroFrozenAt or os.clock())
 			Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt = false, false, nil
+			Self.MacroLastSet = nil
 			if Self.Motion then
 				Self:StopMotion(true)
 			end
@@ -6524,14 +6592,51 @@ function Suite.MacroPlayStep(Self)
 		end
 		return
 	end
-	local T = os.clock() - Self.MacroStart
+	local Clock = os.clock()
+	local Warps = Data.Warps
+	local Marker = Warps[Self.MacroWarpIndex]
+	-- Follow the game's warps: when it moves you (Enter, stairs, checkpoints) the path continues from the new spot.
+	if Player:GetAttribute("Warping") == true then
+		Self.MacroWarpSeen = true
+	elseif Self.MacroWarpSeen then
+		Self.MacroWarpSeen = false
+		Self.MacroRebaseAt = Clock + 0.4
+	elseif Marker and not Self.MacroRebaseAt and Self.MacroLastSet and (Root.Position - Self.MacroLastSet).Magnitude > 60 then
+		Self.MacroRebaseAt = Clock + 0.4
+	end
+	if Self.MacroRebaseAt and Clock >= Self.MacroRebaseAt then
+		Self.MacroRebaseAt = nil
+		if Marker then
+			Self.MacroOrigin = Root.Position
+			Self.MacroStart = Clock - Marker
+			Self.MacroWarpIndex += 1
+			Self.MacroWaitSince = nil
+			Self.MacroLastSet = nil
+			Self:DebugLog("macro: followed the warp, continuing from the new spot")
+			Marker = Warps[Self.MacroWarpIndex]
+		end
+	end
+	local T = Clock - Self.MacroStart
+	local Waiting = Marker ~= nil and T >= Marker
+	if Waiting then
+		T = Marker
+	end
 	local Acts = Data.Acts
 	while Acts[Self.MacroActIndex] and Acts[Self.MacroActIndex][1] <= T do
 		local Act = Acts[Self.MacroActIndex]
 		Self.MacroActIndex += 1
 		task.spawn(Self.MacroAct, Self, Act)
 	end
-	if Player:GetAttribute("Warping") ~= true then
+	if Waiting then
+		-- The recording changed place here: hold the clock until the game warps you, then carry on.
+		Self.MacroStart = Clock - Marker
+		Self.MacroWaitSince = Self.MacroWaitSince or Clock
+		if Clock - Self.MacroWaitSince > 25 then
+			Self:MacroStop("Stopped: the game did not warp you where the recording did.", "warn")
+		end
+		return
+	end
+	if Player:GetAttribute("Warping") ~= true and not Self.MacroRebaseAt then
 		local Pos = Data.Pos
 		local I = Self.MacroPosIndex
 		while Pos[I + 1] and Pos[I + 1][1] <= T do
@@ -6552,6 +6657,7 @@ function Suite.MacroPlayStep(Self)
 		end
 		Root.CFrame = CFrame.new(Self.MacroOrigin + Where) * CFrame.Angles(0, Yaw, 0)
 		Root.AssemblyLinearVelocity = Vector3.zero
+		Self.MacroLastSet = Self.MacroOrigin + Where
 	end
 	if T > Data.Length + 0.5 then
 		Self:MacroStop("Finished the run.")
