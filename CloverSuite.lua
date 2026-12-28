@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.88.0001",
+	Version = "2026-12-15.88.1",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -8011,10 +8011,10 @@ do
 
 		-- Combat
 		Controls.WalkSpeed = Toggle(Travel, "Custom walk speed", Suite.WalkSpeedOn, function(Value)
-	    Suite.WalkSpeedOn = Value
+	        Suite.WalkSpeedOn = Value
         end)
         Controls.WalkSpeedValue = Slider(Travel, "Walk speed", 16, 120, Suite.WalkSpeedValue, 2, function(Value)
-	    Suite.WalkSpeedValue = Value
+	        Suite.WalkSpeedValue = Value
         end)
 
 		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
