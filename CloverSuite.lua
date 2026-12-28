@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.95",
+	Version = "2026-12-28.96",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6560,16 +6560,15 @@ function Suite.MacroProbe(Self, Prompt, Tag)
 	if not Self.BossDebug then
 		return
 	end
-	local Holder = Prompt.Parent
-	local Chain = {}
-	while Holder and Holder ~= workspace and #Chain < 4 do
-		if Holder:IsA("BasePart") or Holder:IsA("Model") then
-			break
-		end
-		Holder = Holder.Parent
+	-- Look at the prompt's parents (the mirror is one of them): their rotation and their attributes.
+	local Holders = {}
+	local Current = Prompt.Parent
+	while Current and Current ~= workspace and #Holders < 5 do
+		table.insert(Holders, Current)
+		Current = Current.Parent
 	end
-	local function Yaw()
-		if not Holder or not Holder.Parent then
+	local function Yaw(Holder)
+		if not Holder.Parent or not (Holder:IsA("BasePart") or Holder:IsA("Model")) then
 			return nil
 		end
 		local Ok, Frame = pcall(function()
@@ -6581,16 +6580,49 @@ function Suite.MacroProbe(Self, Prompt, Tag)
 		local _, Y = Frame:ToEulerAnglesYXZ()
 		return math.deg(Y)
 	end
-	local Before = Yaw()
-	task.delay(0.8, function()
-		local After = Yaw()
-		if Before and After then
-			local Diff = (After - Before + 180) % 360 - 180
-			Self:DebugLog(string.format("macro mirror %s: %s turned %.0f degrees (%.0f -> %.0f)", Tag, tostring(Holder and Holder.Name), Diff, Before, After))
-		else
-			Self:DebugLog("macro mirror " .. Tag .. ": could not read the mirror rotation")
+	local Before, Connections = {}, {}
+	for Index, Holder in Holders do
+		Before[Holder] = Yaw(Holder)
+		table.insert(Connections, Holder.AttributeChanged:Connect(function(Name)
+			Self:DebugLog(string.format("macro mirror %s: %s attribute %s = %s", Tag, Holder.Name, tostring(Name), tostring(Holder:GetAttribute(Name))))
+		end))
+	end
+	task.delay(1.5, function()
+		for Index, Connection in Connections do
+			Connection:Disconnect()
+		end
+		for Index, Holder in Holders do
+			local After = Yaw(Holder)
+			if Before[Holder] and After then
+				local Diff = (After - Before[Holder] + 180) % 360 - 180
+				if math.abs(Diff) > 0.5 then
+					Self:DebugLog(string.format("macro mirror %s: %s rotated %.0f degrees", Tag, Holder.Name, Diff))
+				end
+			end
 		end
 	end)
+end
+
+-- Presses a prompt exactly once, the way a real press works (hold, then release). Counts how many times the game saw
+-- it as triggered. Only if nothing happened does it fall back to fireproximityprompt.
+function Suite.MacroPressPrompt(Self, Prompt)
+	local Count = 0
+	local Connection = Prompt.Triggered:Connect(function()
+		Count += 1
+	end)
+	local Hold = Prompt.HoldDuration
+	if pcall(Prompt.InputHoldBegin, Prompt) then
+		task.wait(math.max(0.05, Hold) + 0.1)
+		pcall(Prompt.InputHoldEnd, Prompt)
+		task.wait(0.4)
+	end
+	if Count == 0 then
+		Self:DebugLog("macro: the hold did not trigger " .. tostring(Prompt.ActionText) .. ", using fireproximityprompt")
+		FirePrompt(Prompt)
+		task.wait(0.5)
+	end
+	Connection:Disconnect()
+	Self:DebugLog(string.format("macro: %s triggered %d time(s) for this press", tostring(Prompt.ActionText), Count))
 end
 
 function Suite.MacroPlay(Self, On)
@@ -6854,13 +6886,13 @@ function Suite.MacroAct(Self, Act)
 			if string.lower(tostring(Act[3])) == "turn" then
 				Self:MacroProbe(Best, "replayed")
 			end
-			FirePrompt(Best)
 			if string.lower(tostring(Act[3])) == "turn" then
 				-- Remember the mirror presses, so a mirror room that did not solve can be fixed afterwards.
 				Self.MacroTurnFirstAt = Self.MacroTurnFirstAt or os.clock()
 				Self.MacroTurnLastAt = os.clock()
 				Self.MacroTurnPrompt = Best
 			end
+			Self:MacroPressPrompt(Best)
 			Self:DebugLog(string.format("macro: prompt %s pressed on %s (%.1f studs from the recorded spot, recorded on %s)", tostring(Act[3]), tostring(Best.Parent and Best.Parent.Name), Distance or -1, tostring(Act[5])))
 		else
 			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
