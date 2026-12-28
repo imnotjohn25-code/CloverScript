@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.88",
+	Version = "2026-12-15.88.0001",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -3463,6 +3463,8 @@ function Suite.ConfigSnapshot(Self)
 		SkillInterval = Self.SkillInterval,
 		WatchTimeout = Self.WatchTimeout,
 		TravelSpeed = Self.TravelSpeed,
+		WalkSpeedOn = false,
+        WalkSpeedValue = 28,
 		SkillInput = Self.SkillInput,
 		ShowStatus = Self.OverlayEnabled,
 		Mobs = Mobs,
@@ -5862,6 +5864,26 @@ function Suite.ParryStep(Self)
 	pcall(Remote.FireServer, Remote, "parry")
 end
 
+function Suite.SpeedStep(Self)
+	if Self.Dead or not Self.WalkSpeedOn then
+		return
+	end
+	local Humanoid = Self.Humanoid or (Player.Character and Player.Character:FindFirstChildOfClass("Humanoid"))
+	if not Humanoid or Humanoid.Health <= 0 then
+		return
+	end
+	if Player:GetAttribute("Warping") == true or Player:GetAttribute("WarpQuick") == true then
+		return
+	end
+	local Target = tonumber(Self.WalkSpeedValue) or 28
+	if Humanoid.WalkSpeed ~= Target then
+		pcall(function()
+			Humanoid.WalkSpeed = Target
+		end)
+	end
+end
+
+
 function Suite.PotionStep(Self)
 	if Self.Dead or not Self.Flags.Potion then
 		Self.PotionActive = false
@@ -6856,6 +6878,8 @@ function Suite.Tick(Self)
 	Self:ShopStep()
 	Self:PotionStep()
 	Self:ParryStep()
+	Self:SpeedStep()
+
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -7986,6 +8010,13 @@ do
 		end, "Print")
 
 		-- Combat
+		Controls.WalkSpeed = Toggle(Travel, "Custom walk speed", Suite.WalkSpeedOn, function(Value)
+	    Suite.WalkSpeedOn = Value
+        end)
+        Controls.WalkSpeedValue = Slider(Travel, "Walk speed", 16, 120, Suite.WalkSpeedValue, 2, function(Value)
+	    Suite.WalkSpeedValue = Value
+        end)
+
 		Controls.Aura = Toggle(Combat, "Kill aura", Suite.Flags.Aura, function(Value)
 			Suite:Set("Aura", Value)
 		end)
