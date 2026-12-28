@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.94",
+	Version = "2026-12-28.95",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6376,6 +6376,9 @@ function Suite.MacroRecord(Self, On)
 	end)
 	Rec.Prompt = ProximityPromptService.PromptTriggered:Connect(function(Prompt)
 		Self.MacroWatchUntil = os.clock() + 3
+		if string.lower(tostring(Prompt.ActionText)) == "turn" then
+			Self:MacroProbe(Prompt, "recorded")
+		end
 		Self:MacroRecordPrompt(Prompt)
 	end)
 	pcall(Self.SpyHook, Self)
@@ -6549,6 +6552,45 @@ function Suite.MacroCleanActs(Self, Data)
 		Self:DebugLog("macro: left out " .. Skipped .. " button tap(s) that only pressed a prompt (the prompt press itself is replayed)")
 	end
 	return Clean
+end
+
+-- Debug helper: logs how far a Turn prompt's mirror rotated (degrees about the vertical axis) 0.8 seconds after a press,
+-- so a recorded press and a replayed press can be compared. Lines start with "macro mirror".
+function Suite.MacroProbe(Self, Prompt, Tag)
+	if not Self.BossDebug then
+		return
+	end
+	local Holder = Prompt.Parent
+	local Chain = {}
+	while Holder and Holder ~= workspace and #Chain < 4 do
+		if Holder:IsA("BasePart") or Holder:IsA("Model") then
+			break
+		end
+		Holder = Holder.Parent
+	end
+	local function Yaw()
+		if not Holder or not Holder.Parent then
+			return nil
+		end
+		local Ok, Frame = pcall(function()
+			return Holder:IsA("Model") and Holder:GetPivot() or Holder.CFrame
+		end)
+		if not Ok then
+			return nil
+		end
+		local _, Y = Frame:ToEulerAnglesYXZ()
+		return math.deg(Y)
+	end
+	local Before = Yaw()
+	task.delay(0.8, function()
+		local After = Yaw()
+		if Before and After then
+			local Diff = (After - Before + 180) % 360 - 180
+			Self:DebugLog(string.format("macro mirror %s: %s turned %.0f degrees (%.0f -> %.0f)", Tag, tostring(Holder and Holder.Name), Diff, Before, After))
+		else
+			Self:DebugLog("macro mirror " .. Tag .. ": could not read the mirror rotation")
+		end
+	end)
 end
 
 function Suite.MacroPlay(Self, On)
@@ -6808,6 +6850,9 @@ function Suite.MacroAct(Self, Act)
 			if string.lower(tostring(Act[3])) == "turn" then
 				Self.MacroPress = nil
 				Self.MacroDedupe = os.clock() + 0.6
+			end
+			if string.lower(tostring(Act[3])) == "turn" then
+				Self:MacroProbe(Best, "replayed")
 			end
 			FirePrompt(Best)
 			if string.lower(tostring(Act[3])) == "turn" then
