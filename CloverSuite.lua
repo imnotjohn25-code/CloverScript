@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.90",
+	Version = "2026-12-28.91",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6521,6 +6521,7 @@ function Suite.MacroPlay(Self, On)
 	end
 	Self.MacroOrigin = Root.Position
 	Self.MacroWarpIndex, Self.MacroRebaseAt, Self.MacroWaitSince, Self.MacroLastSet, Self.MacroWarpSeen = 1, nil, nil, nil, false
+	Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
 	Self.MacroSolving, Self.MacroSolveStarted, Self.MacroFrozenAt, Self.MacroSolvedList = false, false, nil, {}
 	Self.MacroPosIndex = 1
 	Self.MacroActIndex = 1
@@ -6594,6 +6595,22 @@ function Suite.MacroPlayStep(Self)
 		return
 	end
 	local Clock = os.clock()
+	-- Your recorded mirror presses were replayed. If the game did not say "solved" a few seconds after the last one
+	-- (the mirrors started differently this run), pause the macro and let the mirror solver finish the room.
+	if Self.MacroTurnLastAt and Clock - Self.MacroTurnLastAt > 4 then
+		local First, Prompt = Self.MacroTurnFirstAt, Self.MacroTurnPrompt
+		Self.MacroTurnFirstAt, Self.MacroTurnLastAt, Self.MacroTurnPrompt = nil, nil, nil
+		if First and Prompt and Prompt.Parent and (Self.DgSolvedAt or 0) < First then
+			Self.DgUsed = Self.DgUsed or {}
+			Self.DgSeen = Self.DgSeen or {}
+			Self.MacroSolving = true
+			Self.MacroFrozenAt = Clock
+			Self:DebugLog("macro: the mirrors are not solved after your recorded presses, solving them now")
+			Self:DgStartTurn(Root, Prompt)
+			return
+		end
+		Self:DebugLog("macro: the mirrors were solved by your recorded presses")
+	end
 	local Warps = Data.Warps
 	local Marker = Warps[Self.MacroWarpIndex]
 	-- Follow the game's warps: when it moves you (Enter, stairs, checkpoints) the path continues from the new spot.
@@ -6723,6 +6740,12 @@ function Suite.MacroAct(Self, Act)
 		end
 		if Best then
 			FirePrompt(Best)
+			if string.lower(tostring(Act[3])) == "turn" then
+				-- Remember the mirror presses, so a mirror room that did not solve can be fixed afterwards.
+				Self.MacroTurnFirstAt = Self.MacroTurnFirstAt or os.clock()
+				Self.MacroTurnLastAt = os.clock()
+				Self.MacroTurnPrompt = Best
+			end
 			Self:DebugLog(string.format("macro: prompt %s pressed on %s (%.1f studs from the recorded spot, recorded on %s)", tostring(Act[3]), tostring(Best.Parent and Best.Parent.Name), Distance or -1, tostring(Act[5])))
 		else
 			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
