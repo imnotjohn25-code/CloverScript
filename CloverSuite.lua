@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-28.89",
+	Version = "2026-12-28.90",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -6484,6 +6484,7 @@ function Suite.MacroRecordPrompt(Self, Prompt)
 		return math.floor(Value * 100 + 0.5) / 100
 	end
 	local Rel = Position - Rec.Origin
+	Self:DebugLog(string.format("macro rec: prompt %s on %s", tostring(Prompt.ActionText), tostring(Prompt.Parent and Prompt.Parent.Name)))
 	table.insert(Rec.Acts, {R(os.clock() - Rec.Start), "r", Prompt.ActionText, Prompt.ObjectText, Prompt.Parent and Prompt.Parent.Name or "", R(Rel.X), R(Rel.Y), R(Rel.Z)})
 end
 
@@ -6702,7 +6703,7 @@ function Suite.MacroAct(Self, Act)
 			Self.MacroSolving = true
 			Self.MacroFrozenAt = os.clock()
 		end
-		local Best = Self:MacroFindPrompt(Act, Expected)
+		local Best, Distance = Self:MacroFindPrompt(Act, Expected)
 		if Turning then
 			local Character = Player.Character
 			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
@@ -6722,7 +6723,7 @@ function Suite.MacroAct(Self, Act)
 		end
 		if Best then
 			FirePrompt(Best)
-			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " pressed")
+			Self:DebugLog(string.format("macro: prompt %s pressed on %s (%.1f studs from the recorded spot, recorded on %s)", tostring(Act[3]), tostring(Best.Parent and Best.Parent.Name), Distance or -1, tostring(Act[5])))
 		else
 			Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
 		end
@@ -6736,7 +6737,7 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 		if not Self.MacroPlaying then
 			return nil
 		end
-		local Best, BestDistance, Loose, LooseDistance
+		local Best, BestScore, BestDistance, Loose, LooseDistance
 		table.clear(Near)
 		for Index, Object in workspace:GetDescendants() do
 			if Object:IsA("ProximityPrompt") then
@@ -6747,8 +6748,10 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 						table.insert(Near, {Object, Distance})
 					end
 					if Object.Enabled and Object.ActionText == Act[3] then
-						if Object.ObjectText == Act[4] and Distance < 40 and (not BestDistance or Distance < BestDistance) then
-							Best, BestDistance = Object, Distance
+						-- Same text and object: prefer the one with the recorded parent name (mirror 1, 2, 3 ...), then the closest.
+						local Score = Distance + ((Object.Parent and Object.Parent.Name == Act[5]) and 0 or 100)
+						if Object.ObjectText == Act[4] and Distance < 40 and (not BestScore or Score < BestScore) then
+							Best, BestScore, BestDistance = Object, Score, Distance
 						elseif Distance < 60 and (not LooseDistance or Distance < LooseDistance) then
 							Loose, LooseDistance = Object, Distance
 						end
@@ -6757,7 +6760,7 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 			end
 		end
 		if Best or Loose then
-			return Best or Loose
+			return Best or Loose, Best and BestDistance or LooseDistance
 		end
 		task.wait(0.5)
 	end
