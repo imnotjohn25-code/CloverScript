@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.85",
+	Version = "2026-12-15.86",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -5003,8 +5003,39 @@ function Suite.HookDungeon(Self)
 			return
 		end
 		local Now = os.clock()
-		if Kind == "state" and type(A) == "table" then
-			Self.DgState = A
+				if Kind == "state" then
+			Self.DgState = type(A) == "table" and A or nil
+			if Self.DgState then
+				if type(A.goal) == "string" and A.goal ~= Self.DgGoalText then
+					Self.DgGoalText = A.goal
+					Self:DebugLog("dungeon goal: " .. A.goal)
+				end
+				if type(A.aim) == "string" and A.aim ~= Self.DgAimText then
+					Self.DgAimText = A.aim
+					Self:DebugLog("dungeon aim: " .. A.aim)
+				end
+				if type(A.tool) == "table" then
+					local Seen = tostring(A.tool.id) .. "/" .. tostring(A.tool.target)
+					if Seen ~= Self.DgToolText then
+						Self.DgToolText = Seen
+						local Fields = {}
+						for Key, Value in A.tool do
+							if type(Value) ~= "table" then
+								table.insert(Fields, tostring(Key) .. "=" .. string.sub(tostring(Value), 1, 40))
+							end
+						end
+						Self:DebugLog("dungeon tool: " .. Seen .. " | " .. table.concat(Fields, ", "))
+					end
+				end
+			else
+				Self.DgGoalText = nil
+				Self.DgAimText = nil
+				Self.DgToolText = nil
+			end
+		elseif Kind == "map" and type(A) == "table" then
+
+	-- keep your existing goal / aim / tool logging below
+
 			if type(A.goal) == "string" and A.goal ~= Self.DgGoalText then
 				Self.DgGoalText = A.goal
 				Self:DebugLog("dungeon goal: " .. A.goal)
@@ -5867,6 +5898,11 @@ function Suite.DungeonTick(Self, Profile, AttackProfile)
 	if not Self.DgUsed then
 		Self:DungeonReset()
 	end
+	if Player:GetAttribute("Warping") == true or Player:GetAttribute("WarpQuick") == true then
+	    Self.Status = "Auto Dungeon: warping"	
+        return nil
+    end
+
 	if Player:GetAttribute("Dungeon") ~= "StarlessWell" then
 		if Self.DgWasInside then
 			Self.DgWasInside = false
