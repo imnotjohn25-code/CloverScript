@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.85",
+	Version = "2026-12-28.85",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,24 +759,6 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
-local function FindNearestPlayerAim(Self, RootPosition, Radius)
-	local BestPos, BestDist
-	for _, OtherPlayer in Players:GetPlayers() do
-		if OtherPlayer ~= Player then
-			local Character = OtherPlayer.Character
-			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
-				local Distance = (Root.Position - RootPosition).Magnitude
-				if Distance <= Radius and (not BestDist or Distance < BestDist) then
-					BestDist = Distance
-					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-				end
-			end
-		end
-	end
-	return BestPos
-end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -866,10 +848,6 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
-				end
-				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
 				end
 			end
 		end
@@ -2191,7 +2169,7 @@ end
 
 function Suite.SpyAdd(Self, Text)
 	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 220))
-	if #Self.SpyLog > 3000 then
+	if #Self.SpyLog > 400 then
 		table.remove(Self.SpyLog, 1)
 	end
 end
@@ -3351,7 +3329,7 @@ function Suite.ConfigDelete(Self, Name)
 end
 
 -- Controls that are not saved in a config (debug tools and the position of the floating button).
-Suite.ConfigSkip = {BossDebug = true, WatchButtons = true, LauncherX = true, LauncherY = true}
+Suite.ConfigSkip = {MacroRecord = true, MacroPlay = true, BossDebug = true, WatchButtons = true, LauncherX = true, LauncherY = true}
 Suite.ConfigFlagKeys = {"Broom", "GroundFight", "RushSpend", "Potion", "Shop", "Union", "AutoAim", "RushEnter"}
 Suite.ConfigNumberKeys = {"FlyHeight", "SpamTime", "CrestCap", "PotionLow", "PotionStop", "AutoAimRange", "RaidDepth"}
 
@@ -6209,6 +6187,382 @@ function Suite.UnionStep(Self, Root, Humanoid)
 	end)
 end
 
+-- Macro recorder and player (Starless Well) ------------------------------------
+-- Record: saves your walking path (relative to where you started), the keys and buttons you press,
+-- and the prompts you trigger. Play: repeats them with the same timing from the spot you start at,
+-- with Auto aim forced on so your skills hit the nearest enemy.
+Suite.MacroPath = "CloverAdventure/starless_macro.json"
+
+function Suite.MacroNote(Self, Text, Level)
+	Self:Notify("Macro", Text, 7, Level or "success")
+	Self:DebugLog("macro: " .. Text)
+end
+
+function Suite.MacroLoad(Self)
+	if Self.Macro then
+		return Self.Macro
+	end
+	local Data
+	if Self:ConfigPrepare() then
+		local Ok, Exists = pcall(isfile, Self.MacroPath)
+		if Ok and Exists then
+			local Read, Text = pcall(readfile, Self.MacroPath)
+			if Read then
+				local Done, Decoded = pcall(HttpService.JSONDecode, HttpService, Text)
+				if Done and type(Decoded) == "table" then
+					Data = Decoded
+				end
+			end
+		end
+	end
+	Data = Data or Environment.CloverMacro
+	if type(Data) == "table" and type(Data.Pos) == "table" and type(Data.Acts) == "table" then
+		Self.Macro = Data
+		return Data
+	end
+	return nil
+end
+
+function Suite.MacroSave(Self, Data)
+	Self.Macro = Data
+	Environment.CloverMacro = Data
+	if Self:ConfigPrepare() then
+		local Ok, Text = pcall(HttpService.JSONEncode, HttpService, Data)
+		if Ok then
+			return (pcall(writefile, Self.MacroPath, Text))
+		end
+	end
+	return false
+end
+
+function Suite.MacroForget(Self)
+	Self.Macro = nil
+	Environment.CloverMacro = nil
+	if Self:ConfigPrepare() then
+		pcall(function()
+			if isfile(Self.MacroPath) then
+				delfile(Self.MacroPath)
+			end
+		end)
+	end
+end
+
+function Suite.MacroRecord(Self, On)
+	if not On then
+		local Rec = Self.MacroRec
+		if not Rec then
+			return true
+		end
+		Self.MacroRec = nil
+		for Index, Connection in {Rec.Beat, Rec.Input, Rec.Prompt} do
+			Connection:Disconnect()
+		end
+		if Self.SetWindowVisible and not Self.Dead then
+			Self.SetWindowVisible(true)
+		end
+		local Length = os.clock() - Rec.Start
+		if #Rec.Pos < 2 then
+			Self:MacroNote("Nothing recorded (no movement).", "warn")
+			return true
+		end
+		local Saved = Self:MacroSave({Version = 1, Length = math.floor(Length * 100 + 0.5) / 100, Pos = Rec.Pos, Acts = Rec.Acts})
+		Self:MacroNote(string.format("Saved %d:%02d, %d path points, %d key/button/prompt steps.%s", math.floor(Length / 60), math.floor(Length % 60), #Rec.Pos, #Rec.Acts, Saved and "" or " (kept in memory only, no file access)"))
+		return true
+	end
+	if Self.MacroRec then
+		return true
+	end
+	if Self.MacroPlaying then
+		Self:MacroNote("Stop the macro first.", "warn")
+		return false
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self:MacroNote("No character yet.", "warn")
+		return false
+	end
+	local Rec = {Start = os.clock(), Origin = Root.Position, Pos = {}, Acts = {}, LastTime = -1}
+	Self.MacroRec = Rec
+	Rec.Beat = RunService.Heartbeat:Connect(function()
+		Self:MacroRecordStep()
+	end)
+	Rec.Input = UserInputService.InputBegan:Connect(function(Input)
+		Self:MacroRecordInput(Input)
+	end)
+	Rec.Prompt = ProximityPromptService.PromptTriggered:Connect(function(Prompt)
+		Self:MacroRecordPrompt(Prompt)
+	end)
+	table.insert(Self.Connections, Rec.Beat)
+	table.insert(Self.Connections, Rec.Input)
+	table.insert(Self.Connections, Rec.Prompt)
+	if Self.SetWindowVisible then
+		Self.SetWindowVisible(false)
+	end
+	Self:MacroNote("Recording. Do the whole run now. When done, tap SILENT and turn Record macro off.", "success")
+	return true
+end
+
+function Suite.MacroRecordStep(Self)
+	local Rec = Self.MacroRec
+	if not Rec then
+		return
+	end
+	local Now = os.clock() - Rec.Start
+	if Now - Rec.LastTime < 0.2 then
+		return
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		return
+	end
+	local Rel = Root.Position - Rec.Origin
+	local Look = Root.CFrame.LookVector
+	local Yaw = math.atan2(-Look.X, -Look.Z)
+	if Rec.LastPos and (Rel - Rec.LastPos).Magnitude < 0.15 and math.abs(Yaw - Rec.LastYaw) < 0.03 and Now - Rec.LastTime < 1 then
+		return
+	end
+	Rec.LastTime, Rec.LastPos, Rec.LastYaw = Now, Rel, Yaw
+	local function R(Value)
+		return math.floor(Value * 100 + 0.5) / 100
+	end
+	table.insert(Rec.Pos, {R(Now), R(Rel.X), R(Rel.Y), R(Rel.Z), R(Yaw)})
+end
+
+function Suite.MacroRecordInput(Self, Input)
+	local Rec = Self.MacroRec
+	if not Rec or UserInputService:GetFocusedTextBox() then
+		return
+	end
+	local function R(Value)
+		return math.floor(Value * 100 + 0.5) / 100
+	end
+	local Now = os.clock() - Rec.Start
+	local Type = Input.UserInputType
+	if Type == Enum.UserInputType.Keyboard then
+		local Code = Input.KeyCode
+		local Skip = {
+			[Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true, [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
+			[Enum.KeyCode.Up] = true, [Enum.KeyCode.Down] = true, [Enum.KeyCode.Left] = true, [Enum.KeyCode.Right] = true,
+			[Enum.KeyCode.RightShift] = true, [Enum.KeyCode.RightControl] = true, [Enum.KeyCode.Unknown] = true
+		}
+		if not Skip[Code] then
+			table.insert(Rec.Acts, {R(Now), "k", Code.Name})
+		end
+	elseif Type == Enum.UserInputType.Touch or Type == Enum.UserInputType.MouseButton1 then
+		local Position = Input.Position
+		for Index, Ours in {Self.Launcher, Self.Window} do
+			if Ours and Ours.Parent and Ours.Visible then
+				local Start, Size = Ours.AbsolutePosition, Ours.AbsoluteSize
+				if Position.X >= Start.X and Position.X <= Start.X + Size.X and Position.Y >= Start.Y and Position.Y <= Start.Y + Size.Y then
+					return
+				end
+			end
+		end
+		local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+		if not PlayerGui then
+			return
+		end
+		local Ok, List = pcall(PlayerGui.GetGuiObjectsAtPosition, PlayerGui, Position.X, Position.Y)
+		if not Ok or type(List) ~= "table" then
+			return
+		end
+		for Index, Object in List do
+			if Object:IsA("GuiButton") then
+				local Path = {}
+				local Current = Object
+				while Current and Current ~= PlayerGui do
+					table.insert(Path, 1, Current.Name)
+					Current = Current.Parent
+				end
+				if Current == PlayerGui then
+					local Camera = workspace.CurrentCamera
+					local View = Camera and Camera.ViewportSize or Vector2.new(1, 1)
+					local Inset = GuiService:GetGuiInset()
+					table.insert(Rec.Acts, {R(Now), "t", R((Position.X + Inset.X) / math.max(1, View.X)), R((Position.Y + Inset.Y) / math.max(1, View.Y)), Path})
+				end
+				break
+			end
+		end
+	end
+end
+
+function Suite.MacroRecordPrompt(Self, Prompt)
+	local Rec = Self.MacroRec
+	local Position = Rec and PromptPosition(Prompt)
+	if not Position then
+		return
+	end
+	local function R(Value)
+		return math.floor(Value * 100 + 0.5) / 100
+	end
+	local Rel = Position - Rec.Origin
+	table.insert(Rec.Acts, {R(os.clock() - Rec.Start), "r", Prompt.ActionText, Prompt.ObjectText, Prompt.Parent and Prompt.Parent.Name or "", R(Rel.X), R(Rel.Y), R(Rel.Z)})
+end
+
+function Suite.MacroPlay(Self, On)
+	if not On then
+		Self:MacroStop("Stopped.", "warn")
+		return true
+	end
+	if Self.MacroPlaying then
+		return true
+	end
+	if Self.MacroRec then
+		Self:MacroNote("Stop recording first.", "warn")
+		return false
+	end
+	if Self.Flags.Farm or Self.Flags.Aura then
+		Self:MacroNote("Turn off Auto Farm / Aura first.", "warn")
+		return false
+	end
+	local Data = Self:MacroLoad()
+	if not Data or #Data.Pos < 2 then
+		Self:MacroNote("No macro saved yet. Record one first.", "warn")
+		return false
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root then
+		Self:MacroNote("No character yet.", "warn")
+		return false
+	end
+	Self.MacroOrigin = Root.Position
+	Self.MacroPosIndex = 1
+	Self.MacroActIndex = 1
+	Self.MacroStart = os.clock()
+	Self.MacroPrevAim = Self.Flags.AutoAim
+	Self.Flags.AutoAim = true
+	Self.MacroPlaying = true
+	if Self.SetWindowVisible then
+		Self.SetWindowVisible(false)
+	end
+	Self.MacroBeat = RunService.Heartbeat:Connect(function()
+		Self:MacroPlayStep()
+	end)
+	table.insert(Self.Connections, Self.MacroBeat)
+	Self:MacroNote(string.format("Playing (%d:%02d). Tap SILENT and turn Play macro off to stop.", math.floor(Data.Length / 60), math.floor(Data.Length % 60)))
+	return true
+end
+
+function Suite.MacroStop(Self, Reason, Level)
+	if not Self.MacroPlaying then
+		return
+	end
+	Self.MacroPlaying = false
+	if Self.MacroBeat then
+		Self.MacroBeat:Disconnect()
+		Self.MacroBeat = nil
+	end
+	Self.Flags.AutoAim = Self.MacroPrevAim == true
+	if Self.SetWindowVisible and not Self.Dead then
+		Self.SetWindowVisible(true)
+	end
+	if Self.MacroOnStop then
+		pcall(Self.MacroOnStop)
+	end
+	Self:MacroNote(Reason or "Stopped.", Level)
+end
+
+function Suite.MacroPlayStep(Self)
+	if Self.Dead or not Self.MacroPlaying then
+		return
+	end
+	local Data = Self.Macro
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	if not Data or not Root or not Humanoid or Humanoid.Health <= 0 then
+		Self:MacroStop("Stopped: the character died or is missing.", "warn")
+		return
+	end
+	local T = os.clock() - Self.MacroStart
+	local Acts = Data.Acts
+	while Acts[Self.MacroActIndex] and Acts[Self.MacroActIndex][1] <= T do
+		local Act = Acts[Self.MacroActIndex]
+		Self.MacroActIndex += 1
+		task.spawn(Self.MacroAct, Self, Act)
+	end
+	if Player:GetAttribute("Warping") ~= true then
+		local Pos = Data.Pos
+		local I = Self.MacroPosIndex
+		while Pos[I + 1] and Pos[I + 1][1] <= T do
+			I += 1
+		end
+		Self.MacroPosIndex = I
+		local A, B = Pos[I], Pos[I + 1]
+		local From = Vector3.new(A[2], A[3], A[4])
+		local Where, Yaw = From, A[5]
+		if B and B[1] > A[1] then
+			local To = Vector3.new(B[2], B[3], B[4])
+			if (To - From).Magnitude <= 30 then
+				local Fraction = math.clamp((T - A[1]) / (B[1] - A[1]), 0, 1)
+				Where = From:Lerp(To, Fraction)
+				local Diff = (B[5] - A[5] + math.pi) % (2 * math.pi) - math.pi
+				Yaw = A[5] + Diff * Fraction
+			end
+		end
+		Root.CFrame = CFrame.new(Self.MacroOrigin + Where) * CFrame.Angles(0, Yaw, 0)
+		Root.AssemblyLinearVelocity = Vector3.zero
+	end
+	if T > Data.Length + 0.5 then
+		Self:MacroStop("Finished the run.")
+	end
+end
+
+function Suite.MacroAct(Self, Act)
+	local Kind = Act[2]
+	if Kind == "k" then
+		local Code = Enum.KeyCode[Act[3]]
+		if Code then
+			local Key = {Name = Act[3], Code = Code}
+			SendKey(true, Key)
+			task.wait(0.05)
+			SendKey(false, Key)
+		end
+	elseif Kind == "t" then
+		local Object = Self:ResolveDescriptor({Path = Act[5]})
+		if Object then
+			if not FireButton(Object) then
+				local X, Y = RawCenter(Object)
+				TapRaw(X, Y)
+			end
+		else
+			local Camera = workspace.CurrentCamera
+			if Camera then
+				TapRaw(Act[3] * Camera.ViewportSize.X, Act[4] * Camera.ViewportSize.Y)
+			end
+		end
+	elseif Kind == "r" then
+		local Expected = Self.MacroOrigin + Vector3.new(Act[6], Act[7], Act[8])
+		for Try = 1, 8 do
+			if not Self.MacroPlaying then
+				return
+			end
+			local Best, BestDistance
+			for Index, Object in workspace:GetDescendants() do
+				if Object:IsA("ProximityPrompt") and Object.Enabled and Object.ActionText == Act[3] and Object.ObjectText == Act[4] then
+					local Position = PromptPosition(Object)
+					if Position then
+						local Distance = (Position - Expected).Magnitude
+						if Distance < 40 and (not BestDistance or Distance < BestDistance) then
+							Best, BestDistance = Object, Distance
+						end
+					end
+				end
+			end
+			if Best then
+				FirePrompt(Best)
+				Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " pressed")
+				return
+			end
+			task.wait(0.5)
+		end
+		Self:DebugLog("macro: prompt " .. tostring(Act[3]) .. " not found near the recorded spot")
+	end
+end
+
 function Suite.Tick(Self)
 	if Self.Dead then
 		return
@@ -7582,6 +7936,24 @@ do
 		end, "Save")
 		Note(Dungeon, "Auto Dungeon walks to the Starless Well door, presses Enter, then on each floor kills the mobs, takes keys, opens chests, pulls levers, turns the mirrors until they are solved, lights the sockets with your lantern, and goes down the stairs. After the boss it presses KEEP LOOTING, opens the boss chest and looks for the exit door, then starts again.", 110)
 		Note(Dungeon, "It was built from one recorded run, so it may get stuck somewhere. Turn on the Debug log on the Home tab before you start: every step is logged as dungeon: ... Send me the last lines and the status text if it stops.", 74)
+		Controls.MacroRecord = Toggle(Dungeon, "Record macro (stand at the start of the run, then do the whole run yourself)", false, function(Value)
+			if not Suite:MacroRecord(Value) and Value then
+				Controls.MacroRecord:Set(false, true)
+			end
+		end)
+		Controls.MacroPlay = Toggle(Dungeon, "Play macro (stand at the same start spot, Auto aim is forced on)", false, function(Value)
+			if not Suite:MacroPlay(Value) and Value then
+				Controls.MacroPlay:Set(false, true)
+			end
+		end)
+		Suite.MacroOnStop = function()
+			Controls.MacroPlay:Set(false, true)
+		end
+		Button(Dungeon, "Delete the saved macro", function()
+			Suite:MacroForget()
+			Suite:MacroNote("Saved macro deleted.", "warn")
+		end, "Delete")
+		Note(Dungeon, "Macro: stand at the spot where the run starts (right after you enter), turn on Record macro (the menu hides), do the whole run yourself for 3 to 5 minutes, then tap SILENT and turn Record macro off. To replay, stand at the same start spot and turn on Play macro. It repeats your walking path, skill keys/buttons, cards and prompts with the same timing, so enemies must behave as in your recording.", 110)
 		Suite.Switches.Raid = Toggle(Raid, "Auto Raid (start, fight, leave, repeat)", Suite.Flags.Farm and Suite.Mode == "Raid", function(Value)
 			Suite:Activate("Raid", Value)
 		end)
