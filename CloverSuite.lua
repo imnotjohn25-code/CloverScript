@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-15.99",
+	Version = "2026-12-29.101",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -759,24 +759,6 @@ function Suite.Destroy(Self)
 		pcall(Self.Gui.Destroy, Self.Gui)
 	end
 end
-local function FindNearestPlayerAim(Self, RootPosition, Radius)
-	local BestPos, BestDist
-	for _, OtherPlayer in Players:GetPlayers() do
-		if OtherPlayer ~= Player then
-			local Character = OtherPlayer.Character
-			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
-			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-			if Root and Root:IsA("BasePart") and Humanoid and Humanoid.Health > 0 and not Character:FindFirstChildOfClass("ForceField") then
-				local Distance = (Root.Position - RootPosition).Magnitude
-				if Distance <= Radius and (not BestDist or Distance < BestDist) then
-					BestDist = Distance
-					BestPos = Root.Position + Vector3.new(0, 0.6, 0)
-				end
-			end
-		end
-	end
-	return BestPos
-end
 
 function Suite.LoadNative(Self)
 	if Self.NativeReady or os.clock() < Self.NextLoad then
@@ -866,10 +848,6 @@ function Suite.LoadNative(Self)
 				Self.LooseEnemies = Loose
 				if Record and Record.Root and Record.Root.Parent then
 					return Record.Root.Position + Vector3.new(0, 0.6, 0)
-				end
-				local PlayerAim = FindNearestPlayerAim(Self, Root.Position, Range)
-				if PlayerAim then
-					return PlayerAim
 				end
 			end
 		end
@@ -2190,9 +2168,31 @@ function Suite.SerializeArgs(Self, ...)
 end
 
 function Suite.SpyAdd(Self, Text)
-	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 220))
-	if #Self.SpyLog > 400 then
+	-- Punch/drain effects are pure noise and fill the log in a fight.
+	if string.sub(Text, 1, 8) == "<- Style" then
+		return
+	end
+	if string.sub(Text, 1, 11) == "<- BossKit " or string.sub(Text, 1, 10) == "<- Region " then
+		Self.TeleAt = os.clock()
+	end
+	table.insert(Self.SpyLog, string.sub(string.format("%.1f %s", os.clock() - (Self.SpyBegan or 0), Text), 1, 420))
+	if #Self.SpyLog > 2500 then
 		table.remove(Self.SpyLog, 1)
+	end
+end
+
+-- Debug only: while boss attack warnings (BossKit / Region) are arriving, log where you stand twice a second,
+-- so the warnings can be compared with your position and the health lines.
+function Suite.TelegraphLog(Self)
+	if not Self.BossDebug or not Self.TeleAt or os.clock() - Self.TeleAt > 3 or os.clock() - (Self.TeleLogAt or 0) < 0.5 then
+		return
+	end
+	local Character = Player.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if Root then
+		Self.TeleLogAt = os.clock()
+		local P = Root.Position
+		Self:SpyAdd(string.format("me %.1f, %.1f, %.1f", P.X, P.Y, P.Z))
 	end
 end
 
@@ -6749,6 +6749,7 @@ function Suite.MacroPlay(Self, On)
 	pcall(Self.SpyHook, Self)
 	Self.MacroHome = Root.CFrame
 	Self.MacroRuns = 1
+	Self.MacroFails = 0
 	Self.MacroLooping = nil
 	Self:MacroBegin(Root, Data)
 	Self.MacroPrevAim = Self.Flags.AutoAim
@@ -6786,6 +6787,12 @@ function Suite.MacroStop(Self, Reason, Level)
 	end
 	if Self.MacroOnStop then
 		pcall(Self.MacroOnStop)
+	end
+	-- Remember why it stopped, so you can read it after being away ("Why did the macro stop?" button).
+	local Why = string.format("%s (run %s, %s)", tostring(Reason or "Stopped."), tostring(Self.MacroRuns), os.date("%H:%M:%S"))
+	Environment.CloverMacroWhy = Why
+	if Self:ConfigPrepare() then
+		pcall(writefile, "CloverAdventure/macro_last_stop.txt", Why)
 	end
 	Self:MacroNote(Reason or "Stopped.", Level)
 end
@@ -6891,7 +6898,16 @@ function Suite.MacroPlayStep(Self)
 		Self.MacroStart = Clock - Marker
 		Self.MacroWaitSince = Self.MacroWaitSince or Clock
 		if Clock - Self.MacroWaitSince > 25 then
-			Self:MacroStop("Stopped: the game did not warp you where the recording did.", "warn")
+			Self.MacroFails = (Self.MacroFails or 0) + 1
+			if Self.MacroLoop and Self.MacroFails < 5 then
+				-- Something went wrong (the door did not open, a prompt was missed): go back to the door and try again.
+				Self:DebugLog("macro: the game did not warp you where the recording did, starting this run over (try " .. Self.MacroFails .. ")")
+				Self.MacroLooping = {Since = Clock}
+				Self.MacroSolving = false
+				Self.DgTurn = nil
+			else
+				Self:MacroStop("Stopped: the game did not warp you where the recording did.", "warn")
+			end
 		end
 		return
 	end
@@ -6920,6 +6936,7 @@ function Suite.MacroPlayStep(Self)
 	end
 	if T > Data.Length + 0.5 then
 		if Self.MacroLoop then
+			Self.MacroFails = 0
 			Self.MacroLooping = {Since = Clock}
 			Self:DebugLog("macro: run " .. tostring(Self.MacroRuns) .. " finished, waiting to start the next one")
 			return
@@ -6966,7 +6983,14 @@ function Suite.MacroAct(Self, Act)
 			Self.MacroSolving = true
 			Self.MacroFrozenAt = os.clock()
 		end
-		local Best, Distance = Self:MacroFindPrompt(Act, Expected)
+		local Best, Distance, Anchor = Self:MacroFindPrompt(Act, Expected)
+		if Anchor then
+			local Shift = Anchor - Expected
+			if Shift.Magnitude > 4 and Shift.Magnitude < 150 then
+				Self.MacroOrigin += Shift
+				Self:DebugLog(string.format("macro: the path was %.0f studs off the dungeon, corrected it using the %s prompt", Shift.Magnitude, tostring(Act[3])))
+			end
+		end
 		if Turning then
 			local Character = Player.Character
 			local Root = Character and Character:FindFirstChild("HumanoidRootPart")
@@ -7015,6 +7039,7 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 			return nil
 		end
 		local Best, BestScore, BestDistance, Loose, LooseDistance
+		local Strong = {}
 		table.clear(Near)
 		for Index, Object in workspace:GetDescendants() do
 			if Object:IsA("ProximityPrompt") then
@@ -7023,6 +7048,9 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 					local Distance = (Position - Expected).Magnitude
 					if Distance < 80 then
 						table.insert(Near, {Object, Distance})
+					end
+					if Object.Enabled and Object.ActionText == Act[3] and Object.ObjectText == Act[4] and Distance < 150 then
+						table.insert(Strong, {Object, Distance, Position})
 					end
 					if Object.Enabled and Object.ActionText == Act[3] then
 						-- Same text and object: prefer the one with the recorded parent name (mirror 1, 2, 3 ...), then the closest.
@@ -7036,8 +7064,24 @@ function Suite.MacroFindPrompt(Self, Act, Expected)
 				end
 			end
 		end
-		if Best or Loose then
-			return Best or Loose, Best and BestDistance or LooseDistance
+		table.sort(Strong, function(A, B)
+			return A[2] < B[2]
+		end)
+		-- Re-sync: if the macro has drifted off the dungeon (a prompt is 5 to 150 studs from where it should be), and
+		-- only one prompt with that text and object is clearly the closest, use it to correct where the path is placed.
+		local Anchor
+		if Strong[1] and (not Strong[2] or Strong[2][2] - Strong[1][2] > 10) then
+			Anchor = Strong[1][3]
+		end
+		local Far = (not Best) and Strong[1] and Strong[1][1] or nil
+		if Best or Far then
+			if Best and Strong[1] and Strong[1][1] ~= Best then
+				Anchor = nil
+			end
+			return Best or Far, Best and BestDistance or Strong[1][2], Anchor
+		end
+		if Loose then
+			return Loose, LooseDistance
 		end
 		task.wait(0.5)
 	end
@@ -7089,6 +7133,7 @@ function Suite.Tick(Self)
 	Self:PotionStep()
 	Self:ParryStep()
 	Self:SpeedStep()
+	Self:TelegraphLog()
 	if Self.UnionRunning then
 		Self.Status = "Devil Union: transforming"
 		return
@@ -8447,6 +8492,14 @@ do
 		Suite.MacroOnStop = function()
 			Controls.MacroPlay:Set(false, true)
 		end
+		Button(Dungeon, "Why did the macro stop?", function()
+			local Why = Environment.CloverMacroWhy
+			if not Why and Suite:ConfigPrepare() then
+				local Ok, Text = pcall(readfile, "CloverAdventure/macro_last_stop.txt")
+				Why = Ok and Text or nil
+			end
+			Suite:Notify("Macro", Why or "No stop reason saved yet.", 12, "warn")
+		end, "Show")
 		Button(Dungeon, "Delete the saved macro", function()
 			Suite:MacroForget()
 			Suite:MacroNote("Saved macro deleted.", "warn")
