@@ -41,7 +41,7 @@ if Previous then
 	pcall(Previous.Destroy, Previous)
 end
 local Suite = {
-	Version = "2026-12-29.101",
+	Version = "2026-12-30.102",
 	Flags = {Farm = false, Aura = false, Bosses = false, Skills = false, SmartSwitch = false, Chests = false, Puzzles = true, Hints = true, AntiAfk = true, RaidStart = true, RaidRepeat = true, RushEnter = true, AutoAim = false, Union = false, Shop = false, Broom = true, GroundFight = true, RushSpend = true, Potion = false},
 	Slot = "Auto",
 	Mode = "Mobs",
@@ -4830,6 +4830,27 @@ function Suite.DebugLog(Self, Text)
 	if Self.BossDebug then
 		Self:SpyAdd(Text)
 	end
+	if string.sub(Text, 1, 5) == "macro" and (Self.MacroPlaying or Self.MacroRec) then
+		Self:MacroTrace(Text)
+	end
+end
+
+-- Macro trace: the macro's own events (runs, warps, waits, stops) are always kept, even with Debug log off,
+-- so a stop that happens while you are away can still be read afterwards ("Copy the macro trace" button).
+function Suite.MacroTrace(Self, Text)
+	local Trace = Environment.CloverMacroTrace
+	if type(Trace) ~= "table" then
+		Trace = {}
+		Environment.CloverMacroTrace = Trace
+	end
+	table.insert(Trace, os.date("%H:%M:%S") .. " " .. string.sub(Text, 1, 200))
+	if #Trace > 300 then
+		table.remove(Trace, 1)
+	end
+	if Self:ConfigPrepare() and os.clock() - (Self.MacroTraceSaved or 0) > 5 then
+		Self.MacroTraceSaved = os.clock()
+		pcall(writefile, "CloverAdventure/macro_trace.txt", table.concat(Trace, "\n"))
+	end
 end
 
 function Suite.DebugStart(Self)
@@ -6691,16 +6712,24 @@ function Suite.MacroLoopStep(Self, Root, Data)
 		return
 	end
 	if Player:GetAttribute("Dungeon") ~= nil then
-		if Clock - Loop.Since > 25 then
-			Self:MacroStop("Stopped: you are still inside the dungeon when the macro ends. Record the way out (leave the dungeon) at the end of the run so it can repeat.", "warn")
+		if not Loop.InsideLogged then
+			Loop.InsideLogged = true
+			Self:DebugLog("macro: loop: the run ended, waiting for the game to take you out of the dungeon")
+		end
+		if Clock - Loop.Since > 120 then
+			Self:MacroStop("Stopped: you are still inside the dungeon 2 minutes after the macro ended. Record the way out (leave the dungeon) at the end of the run so it can repeat.", "warn")
 		end
 		return
+	end
+	if not Loop.OutsideAt then
+		Self:DebugLog("macro: loop: you are outside the dungeon again")
 	end
 	Loop.OutsideAt = Loop.OutsideAt or Clock
 	if Clock - Loop.OutsideAt < 2.5 then
 		return
 	end
 	if not Loop.PlacedAt then
+		Self:DebugLog("macro: loop: moving you back to the door")
 		Loop.PlacedAt = Clock
 		Root.CFrame = Self.MacroHome
 		Root.AssemblyLinearVelocity = Vector3.zero
@@ -6791,6 +6820,8 @@ function Suite.MacroStop(Self, Reason, Level)
 	-- Remember why it stopped, so you can read it after being away ("Why did the macro stop?" button).
 	local Why = string.format("%s (run %s, %s)", tostring(Reason or "Stopped."), tostring(Self.MacroRuns), os.date("%H:%M:%S"))
 	Environment.CloverMacroWhy = Why
+	Self.MacroTraceSaved = 0
+	Self:MacroTrace("macro: STOPPED - " .. Why)
 	if Self:ConfigPrepare() then
 		pcall(writefile, "CloverAdventure/macro_last_stop.txt", Why)
 	end
@@ -8492,6 +8523,18 @@ do
 		Suite.MacroOnStop = function()
 			Controls.MacroPlay:Set(false, true)
 		end
+		Button(Dungeon, "Copy the macro trace", function()
+			local Trace = Environment.CloverMacroTrace
+			local Clip = setclipboard or toclipboard
+			if type(Trace) ~= "table" or #Trace == 0 then
+				Suite:Notify("Macro", "No macro trace yet.", 6, "warn")
+			elseif Clip then
+				pcall(Clip, table.concat(Trace, "\n"))
+				Suite:Notify("Macro", "Copied the last " .. #Trace .. " macro events.", 6, "success")
+			else
+				Suite:Notify("Macro", "This executor has no clipboard. The trace is in CloverAdventure/macro_trace.txt.", 8, "warn")
+			end
+		end, "Copy")
 		Button(Dungeon, "Why did the macro stop?", function()
 			local Why = Environment.CloverMacroWhy
 			if not Why and Suite:ConfigPrepare() then
